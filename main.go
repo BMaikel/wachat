@@ -32,9 +32,10 @@ const (
 
 // app agrupa lo que necesitan los manejadores de eventos.
 type app struct {
-	client *whatsmeow.Client
-	chat   types.JID // el único chat que nos interesa
-	hub    *hub      // reparte los mensajes a la página
+	client    *whatsmeow.Client
+	chat      types.JID  // el único chat que nos interesa
+	hub       *hub       // reparte los mensajes a la página
+	downloads sync.Mutex // hace las descargas de multimedia de una en una
 }
 
 func main() {
@@ -158,37 +159,14 @@ func (a *app) handleEvent(evt any) {
 	}
 }
 
-// handleMessage descarta todo lo que no sea del chat elegido y publica el texto.
+// handleMessage descarta todo lo que no sea del chat elegido y publica el resto.
 func (a *app) handleMessage(e *events.Message) {
 	if a.chatID(e.Info) != a.chat {
 		return // otro chat: se ignora sin guardar nada
 	}
-
-	// El texto llega en un campo u otro según lleve o no formato, links o citas.
-	text := e.Message.GetConversation()
-	if text == "" {
-		text = e.Message.GetExtendedTextMessage().GetText()
+	if msg, ok := newChatMsg(e); ok {
+		a.hub.publish(msg)
 	}
-	if text == "" {
-		if e.Message.GetProtocolMessage() != nil {
-			return // mensaje interno del protocolo, no es contenido
-		}
-		text = "[contenido no textual: llegará en un paso posterior]"
-	}
-
-	// El nombre del autor solo hace falta en grupos.
-	author := ""
-	if e.Info.IsGroup && !e.Info.IsFromMe {
-		author = e.Info.PushName
-	}
-
-	a.hub.publish(chatMsg{
-		ID:     e.Info.ID,
-		Time:   e.Info.Timestamp.Format("15:04"),
-		Author: author,
-		Text:   text,
-		FromMe: e.Info.IsFromMe,
-	})
 }
 
 // sendText envía un texto al chat elegido y lo publica en la página,

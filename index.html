@@ -34,6 +34,12 @@
   }
   #status { padding: 0 12px 6px; background: #1c2027; color: #ff8a80; font-size: 12px; }
   #status:empty { display: none; }
+  .media { display: block; max-width: 100%; border-radius: 8px; margin-bottom: 4px; }
+  img.image { max-height: 320px; cursor: pointer; }
+  video.media { width: 300px; max-height: 320px; }
+  audio.media { width: 260px; }
+  .media.sticker { width: 140px; height: 140px; object-fit: contain; }
+  .msg.sticker-msg { background: none; padding: 0; }
 </style>
 </head>
 <body>
@@ -68,12 +74,60 @@
     });
   }
 
+  // Crea el elemento multimedia de un mensaje (null si es solo texto).
+  // El archivo se pide a /media/ID y solo entonces se descarga de WhatsApp.
+  function mediaElement(m) {
+    const src = '/media/' + encodeURIComponent(m.id);
+    let el;
+    switch (m.kind) {
+      case 'image':
+      case 'sticker':
+        el = document.createElement('img');
+        el.loading = 'lazy'; // se descarga al entrar en pantalla
+        el.src = src;
+        if (m.kind === 'image') el.onclick = () => window.open(src, '_blank');
+        break;
+      case 'video':
+        el = document.createElement('video');
+        el.controls = true;
+        el.preload = 'none'; // se descarga al pulsar reproducir
+        if (m.thumb) el.poster = 'data:image/jpeg;base64,' + m.thumb;
+        el.src = src;
+        break;
+      case 'gif':
+        el = document.createElement('video');
+        el.autoplay = el.loop = el.muted = true;
+        el.playsInline = true;
+        el.src = src;
+        break;
+      case 'audio':
+        el = document.createElement('audio');
+        el.controls = true;
+        el.preload = 'none';
+        el.src = src;
+        break;
+      case 'document':
+        el = document.createElement('a');
+        el.href = src;
+        el.download = m.fileName || 'archivo';
+        el.textContent = '📄 ' + (m.fileName || 'Documento');
+        break;
+      default:
+        return null;
+    }
+    el.classList.add('media', m.kind);
+    return el;
+  }
+
   function addMessage(m) {
     if (seen.has(m.id)) return;
     seen.add(m.id);
 
+    // Solo baja al final si ya estabas abajo o el mensaje es tuyo.
+    const stick = m.fromMe || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+
     const el = document.createElement('div');
-    el.className = 'msg' + (m.fromMe ? ' me' : '');
+    el.className = 'msg' + (m.fromMe ? ' me' : '') + (m.kind === 'sticker' ? ' sticker-msg' : '');
 
     if (m.author) {
       const author = document.createElement('div');
@@ -81,17 +135,23 @@
       author.textContent = m.author;
       el.appendChild(author);
     }
-    appendText(el, m.text);
+
+    const media = mediaElement(m);
+    if (media) {
+      el.appendChild(media);
+      // Al cargarse cambia de tamaño: se recoloca el final si corresponde.
+      const loaded = m.kind === 'gif' ? 'loadeddata' : 'load';
+      if (stick) media.addEventListener(loaded, () => { box.scrollTop = box.scrollHeight; });
+    }
+    if (m.text) appendText(el, m.text);
 
     const time = document.createElement('span');
     time.className = 'time';
     time.textContent = m.time;
     el.appendChild(time);
 
-    // Solo baja al final si ya estabas abajo o el mensaje es tuyo.
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     box.appendChild(el);
-    if (atBottom || m.fromMe) box.scrollTop = box.scrollHeight;
+    if (stick) box.scrollTop = box.scrollHeight;
   }
 
   // Mensajes en vivo. EventSource reconecta solo si se corta.

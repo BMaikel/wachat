@@ -8,24 +8,20 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"context"
+	"mime"
+	"os"
+	"path/filepath"
 )
 
 const (
 	listenAddr = "127.0.0.1:8765" // solo accesible desde este PC
 	maxHistory = 200              // mensajes que se conservan en RAM
+	mediaDir   = "media"          // carpeta donde se guarda la multimedia descargada
 )
 
 //go:embed index.html
 var indexHTML []byte
-
-// chatMsg es un mensaje tal como lo recibe la página.
-type chatMsg struct {
-	ID     string `json:"id"`
-	Time   string `json:"time"`
-	Author string `json:"author"` // solo se rellena en grupos
-	Text   string `json:"text"`
-	FromMe bool   `json:"fromMe"`
-}
 
 // hub guarda los mensajes recientes y los reparte a las pestañas abiertas.
 type hub struct {
@@ -36,6 +32,19 @@ type hub struct {
 
 func newHub() *hub {
 	return &hub{subs: make(map[chan chatMsg]struct{})}
+}
+
+// find busca un mensaje reciente por su ID.
+func (h *hub) find(id string) (chatMsg, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for _, m := range h.history {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return chatMsg{}, false
 }
 
 // publish guarda un mensaje y lo envía a todas las pestañas conectadas.
@@ -77,6 +86,7 @@ func (a *app) serveWeb() error {
 	mux.HandleFunc("GET /{$}", serveIndex)
 	mux.HandleFunc("GET /events", a.serveEvents)
 	mux.HandleFunc("POST /send", a.serveSend)
+	mux.HandleFunc("GET /media/{id}", a.serveMedia)
 	return http.ListenAndServe(listenAddr, localOnly(mux))
 }
 
@@ -153,4 +163,90 @@ func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveMedia entrega la multimedia de un mensaje, descargándola si hace falta.
+func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
+	msg, ok := a.hub.find(r.PathValue("id"))
+	if !ok || msg.media == nil || !safeName(msg.ID) {
+		http.NotFound(w, r)
+		return
+	}
+
+	path := filepath.Join(mediaDir, msg.ID)
+	if err := a.ensureDownloaded(msg, path); err != nil {
+		http.Error(w, "no se pudo descargar: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	w.Header().Set("Content-Type", safeMime(msg))
+	w.Header().Set("X-Content-Type-Options", "nosniff") // que el navegador no adivine el tipo
+	if msg.Kind == "document" {
+		// Los documentos se descargan siempre; nunca se abren dentro de la página.
+		w.Header().Set("Content-Disposition",
+			mime.FormatMediaType("attachment", map[string]string{"filename": msg.FileName}))
+	}
+	http.ServeFile(w, r, path) // permite saltar dentro de videos y audios
+}
+
+// ensureDownloaded descarga el archivo a disco si aún no está.
+func (a *app) ensureDownloaded(msg chatMsg, path string) error {
+	a.downloads.Lock()
+	defer a.downloads.Unlock()
+
+	if _, err := os.Stat(path); err == nil {
+		return nil // ya descargado
+	}
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return err
+	}
+
+	// Se descarga a un archivo temporal y se renombra al terminar,
+	// para no dejar archivos a medias si algo falla.
+	tmp, err := os.CreateTemp(mediaDir, "tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no hace nada si ya se renombró
+
+	// Sin el contexto de la petición: el navegador cancela y repite peticiones
+	// de video, y no queremos abortar la descarga por eso.
+	err = a.client.DownloadToFile(context.Background(), msg.media, tmp)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// safeMime devuelve el tipo declarado solo si corresponde a la clase de mensaje.
+func safeMime(m chatMsg) string {
+	prefixes := map[string]string{
+		"image": "image/", "sticker": "image/",
+		"video": "video/", "gif": "video/",
+		"audio": "audio/",
+	}
+	prefix := prefixes[m.Kind]
+	if prefix != "" && strings.HasPrefix(m.mime, prefix) && !strings.Contains(m.mime, "svg") {
+		return m.mime
+	}
+	return "application/octet-stream"
+}
+
+// safeName comprueba que un ID solo tenga letras, dígitos, '-' o '_',
+// porque se usa como nombre de archivo.
+func safeName(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, r := range id {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		if !isLetter && !isDigit && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
