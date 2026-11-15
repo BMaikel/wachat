@@ -16,6 +16,8 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 	waLog "go.mau.fi/whatsmeow/util/log"
 
 	_ "modernc.org/sqlite" // driver SQLite en Go puro (se registra como "sqlite")
@@ -32,6 +34,7 @@ const (
 type app struct {
 	client *whatsmeow.Client
 	chat   types.JID // el único chat que nos interesa
+	hub    *hub      // reparte los mensajes a la página
 }
 
 func main() {
@@ -65,7 +68,7 @@ func run() error {
 		return fmt.Errorf("leer dispositivo: %w", err)
 	}
 
-	a := &app{client: whatsmeow.NewClient(device, log), chat: chat}
+	a := &app{client: whatsmeow.NewClient(device, log), chat: chat, hub: newHub()}
 	a.client.ManualHistorySyncDownload = true // no descargar el historial de chats
 	a.client.AddEventHandler(a.handleEvent)
 
@@ -82,6 +85,14 @@ func run() error {
 	} else if err := a.client.Connect(); err != nil {
 		return fmt.Errorf("conectar: %w", err)
 	}
+
+	// Servidor de la página, en segundo plano.
+	go func() {
+		if err := a.serveWeb(); err != nil {
+			fmt.Println("Error del servidor web:", err)
+		}
+	}()
+	fmt.Println("Abre http://" + listenAddr + " en Brave.")
 
 	// Mantiene el programa vivo hasta pulsar Ctrl+C.
 	stop := make(chan os.Signal, 1)
@@ -147,7 +158,7 @@ func (a *app) handleEvent(evt any) {
 	}
 }
 
-// handleMessage descarta todo lo que no sea del chat elegido y muestra el texto.
+// handleMessage descarta todo lo que no sea del chat elegido y publica el texto.
 func (a *app) handleMessage(e *events.Message) {
 	if a.chatID(e.Info) != a.chat {
 		return // otro chat: se ignora sin guardar nada
@@ -165,11 +176,37 @@ func (a *app) handleMessage(e *events.Message) {
 		text = "[contenido no textual: llegará en un paso posterior]"
 	}
 
-	author := e.Info.PushName
-	if e.Info.IsFromMe {
-		author = "Yo"
+	// El nombre del autor solo hace falta en grupos.
+	author := ""
+	if e.Info.IsGroup && !e.Info.IsFromMe {
+		author = e.Info.PushName
 	}
-	fmt.Printf("[%s] %s: %s\n", e.Info.Timestamp.Format("15:04"), author, text)
+
+	a.hub.publish(chatMsg{
+		ID:     e.Info.ID,
+		Time:   e.Info.Timestamp.Format("15:04"),
+		Author: author,
+		Text:   text,
+		FromMe: e.Info.IsFromMe,
+	})
+}
+
+// sendText envía un texto al chat elegido y lo publica en la página,
+// porque WhatsApp no devuelve a este dispositivo sus propios envíos.
+func (a *app) sendText(ctx context.Context, text string) error {
+	resp, err := a.client.SendMessage(ctx, a.chat, &waE2E.Message{
+		Conversation: proto.String(text),
+	})
+	if err != nil {
+		return fmt.Errorf("enviar mensaje: %w", err)
+	}
+	a.hub.publish(chatMsg{
+		ID:     resp.ID,
+		Time:   resp.Timestamp.Format("15:04"),
+		Text:   text,
+		FromMe: true,
+	})
+	return nil
 }
 
 // chatID devuelve el identificador del chat de un mensaje en forma comparable.
