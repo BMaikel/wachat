@@ -1,25 +1,38 @@
 // wachat: cliente ligero de WhatsApp para un solo chat.
-// Paso 2: vincular por QR y guardar la sesión.
+// Paso 3: elegir el chat y mostrar solo sus mensajes de texto.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/mdp/qrterminal/v3"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 
 	_ "modernc.org/sqlite" // driver SQLite en Go puro (se registra como "sqlite")
 )
 
-// Archivo de sesión. Da acceso a tu WhatsApp: nunca lo compartas ni lo subas.
-const sessionDSN = "file:session.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+const (
+	// Archivo de sesión. Da acceso a tu WhatsApp: nunca lo compartas ni lo subas.
+	sessionDSN = "file:session.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// Archivo con el número (o ID de grupo) del único chat que se muestra.
+	chatFile = "chat.txt"
+)
+
+// app agrupa lo que necesitan los manejadores de eventos.
+type app struct {
+	client *whatsmeow.Client
+	chat   types.JID // el único chat que nos interesa
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -31,10 +44,15 @@ func main() {
 func run() error {
 	ctx := context.Background()
 
-	// Solo avisos y errores de la librería, sin colores ANSI.
-	log := waLog.Stdout("wa", "WARN", false)
+	chat, err := loadChat()
+	if err != nil {
+		return err
+	}
 
-	// Nombre con el que aparecerá en "Dispositivos vinculados" del móvil.
+	// Solo errores de la librería, sin colores ANSI.
+	log := waLog.Stdout("wa", "ERROR", false)
+
+	// Nombre con el que aparece en "Dispositivos vinculados" del móvil.
 	store.SetOSInfo("wachat", [3]uint32{0, 1, 0})
 
 	// Abre (o crea) la base de datos de sesión.
@@ -47,26 +65,22 @@ func run() error {
 		return fmt.Errorf("leer dispositivo: %w", err)
 	}
 
-	client := whatsmeow.NewClient(device, log)
-	client.ManualHistorySyncDownload = true // no descargar el historial de chats
-	client.AddEventHandler(handleEvent)
+	a := &app{client: whatsmeow.NewClient(device, log), chat: chat}
+	a.client.ManualHistorySyncDownload = true // no descargar el historial de chats
+	a.client.AddEventHandler(a.handleEvent)
 
-	if client.Store.ID == nil {
-		// Primera vez: no hay sesión, hay que vincular con QR.
-		// El canal de QR debe pedirse antes de conectar.
-		qrChan, err := client.GetQRChannel(ctx)
+	if a.client.Store.ID == nil {
+		// Primera vez: vincular con QR. El canal se pide antes de conectar.
+		qrChan, err := a.client.GetQRChannel(ctx)
 		if err != nil {
 			return fmt.Errorf("pedir QR: %w", err)
 		}
-		if err := client.Connect(); err != nil {
+		if err := a.client.Connect(); err != nil {
 			return fmt.Errorf("conectar: %w", err)
 		}
 		go showQR(qrChan)
-	} else {
-		// Ya hay sesión guardada: conexión directa.
-		if err := client.Connect(); err != nil {
-			return fmt.Errorf("conectar: %w", err)
-		}
+	} else if err := a.client.Connect(); err != nil {
+		return fmt.Errorf("conectar: %w", err)
 	}
 
 	// Mantiene el programa vivo hasta pulsar Ctrl+C.
@@ -74,9 +88,38 @@ func run() error {
 	signal.Notify(stop, os.Interrupt)
 	<-stop
 
-	client.Disconnect()
+	a.client.Disconnect()
 	fmt.Println("Desconectado.")
 	return nil
+}
+
+// loadChat lee chat.txt y devuelve el identificador del chat elegido.
+// Acepta un número con código de país (51987654321) o un ID de grupo (...@g.us).
+func loadChat() (types.JID, error) {
+	data, err := os.ReadFile(chatFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return types.JID{}, fmt.Errorf("falta %s: créalo con el número del chat, con código de país y sin '+'", chatFile)
+	} else if err != nil {
+		return types.JID{}, fmt.Errorf("leer %s: %w", chatFile, err)
+	}
+	text := strings.TrimSpace(string(data))
+
+	// ID completo (por ejemplo, un grupo).
+	if strings.Contains(text, "@") {
+		return types.ParseJID(text)
+	}
+
+	// Número de teléfono: nos quedamos solo con los dígitos.
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1 // descarta espacios, guiones, '+', etc.
+	}, text)
+	if digits == "" {
+		return types.JID{}, fmt.Errorf("%s no contiene un número válido", chatFile)
+	}
+	return types.NewJID(digits, types.DefaultUserServer), nil
 }
 
 // showQR dibuja cada código QR que llega (caducan y se renuevan solos).
@@ -92,12 +135,53 @@ func showQR(qrChan <-chan whatsmeow.QRChannelItem) {
 	}
 }
 
-// handleEvent recibe todos los eventos de WhatsApp. Por ahora solo el estado.
-func handleEvent(evt any) {
-	switch evt.(type) {
+// handleEvent recibe todos los eventos de WhatsApp.
+func (a *app) handleEvent(evt any) {
+	switch e := evt.(type) {
 	case *events.Connected:
-		fmt.Println("Conectado. Ctrl+C para salir.")
+		fmt.Println("Conectado. Mostrando solo el chat", a.chat.User, "- Ctrl+C para salir.")
 	case *events.LoggedOut:
 		fmt.Println("Sesión cerrada desde el móvil. Borra session.db y vuelve a vincular.")
+	case *events.Message:
+		a.handleMessage(e)
 	}
+}
+
+// handleMessage descarta todo lo que no sea del chat elegido y muestra el texto.
+func (a *app) handleMessage(e *events.Message) {
+	if a.chatID(e.Info) != a.chat {
+		return // otro chat: se ignora sin guardar nada
+	}
+
+	// El texto llega en un campo u otro según lleve o no formato, links o citas.
+	text := e.Message.GetConversation()
+	if text == "" {
+		text = e.Message.GetExtendedTextMessage().GetText()
+	}
+	if text == "" {
+		if e.Message.GetProtocolMessage() != nil {
+			return // mensaje interno del protocolo, no es contenido
+		}
+		text = "[contenido no textual: llegará en un paso posterior]"
+	}
+
+	author := e.Info.PushName
+	if e.Info.IsFromMe {
+		author = "Yo"
+	}
+	fmt.Printf("[%s] %s: %s\n", e.Info.Timestamp.Format("15:04"), author, text)
+}
+
+// chatID devuelve el identificador del chat de un mensaje en forma comparable.
+// WhatsApp a veces usa un ID interno (@lid) en lugar del número; aquí se
+// traduce al número usando el mapa que la librería guarda en la sesión.
+func (a *app) chatID(info types.MessageInfo) types.JID {
+	chat := info.Chat.ToNonAD()
+	if chat.Server == types.HiddenUserServer {
+		pn, err := a.client.Store.LIDs.GetPNForLID(context.Background(), chat)
+		if err == nil && !pn.IsEmpty() {
+			chat = pn.ToNonAD()
+		}
+	}
+	return chat
 }
