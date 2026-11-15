@@ -20,7 +20,9 @@ type chatMsg struct {
 	FromMe   bool   `json:"fromMe"`
 	Kind     string `json:"kind,omitempty"`     // image, video, gif, audio, sticker, document
 	FileName string `json:"fileName,omitempty"` // solo documentos
-	Thumb    string `json:"thumb,omitempty"`    // miniatura JPEG en base64 (videos)
+	Thumb    string `json:"thumb,omitempty"`    // miniatura JPEG en base64 (fotos y videos)
+	Width    int    `json:"w,omitempty"`        // ancho en píxeles (fotos y videos)
+	Height   int    `json:"h,omitempty"`        // alto en píxeles (fotos y videos)
 
 	QuoteAuthor string   `json:"quoteAuthor,omitempty"` // autor del mensaje citado
 	QuoteText   string   `json:"quoteText,omitempty"`   // resumen del mensaje citado
@@ -74,6 +76,9 @@ func (c *chatMsg) setContent(m *waE2E.Message, lottie bool) bool {
 		img := m.GetImageMessage()
 		c.Kind, c.Text = "image", img.GetCaption()
 		c.mime, c.media = img.GetMimetype(), img
+		// Tamaño y miniatura: la página reserva el hueco exacto antes de descargar.
+		c.Width, c.Height = int(img.GetWidth()), int(img.GetHeight())
+		c.Thumb = base64.StdEncoding.EncodeToString(img.GetJPEGThumbnail())
 
 	case m.GetVideoMessage() != nil:
 		c.setVideo(m.GetVideoMessage())
@@ -166,5 +171,6 @@ func (c *chatMsg) setVideo(v *waE2E.VideoMessage) {
 	}
 	c.Text = v.GetCaption()
 	c.Thumb = base64.StdEncoding.EncodeToString(v.GetJPEGThumbnail())
+	c.Width, c.Height = int(v.GetWidth()), int(v.GetHeight())
 	c.mime, c.media = v.GetMimetype(), v
 }

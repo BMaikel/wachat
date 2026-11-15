@@ -5,22 +5,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wachat</title>
 <style>
+  /* Fuente de emojis moderna (Noto Color Emoji). "unicode-range" la limita a
+     los emojis: el texto normal y los números siguen con la fuente del
+     sistema, y el archivo solo se descarga si aparece algún emoji. */
+  @font-face {
+    font-family: 'Noto Color Emoji';
+    src: url(/emoji.woff2) format('woff2');
+    unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2122, U+2139, U+2194-21AA, U+231A-23FA,
+      U+24C2, U+25AA-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B55, U+3030, U+303D, U+3297,
+      U+3299, U+FE0F, U+1F000-1FAFF, U+E0020-E007F;
+  }
+
   * { box-sizing: border-box; }
   body {
     margin: 0; height: 100vh; display: flex;
-    background: #14171c; color: #e8eaed; font: 15px/1.4 system-ui, sans-serif;
+    background: #14171c; color: #e8eaed;
+    font: 15px/1.4 'Noto Color Emoji', system-ui, sans-serif;
   }
   a { color: #7cc4ff; }
+  button, input, select, textarea { font: inherit; color: inherit; }
   [hidden] { display: none !important; }
 
-  /* Panel izquierdo: buscador y lista de chats */
+  /* Iconos de línea (ver los <symbol> al final del body) */
+  .icon { width: 20px; height: 20px; flex-shrink: 0; fill: none; stroke: currentColor;
+          stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon-btn {
+    display: flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%;
+    background: none; color: #9aa3ad; cursor: pointer;
+  }
+  .icon-btn:hover { background: #2b313b; color: #e8eaed; }
+  .text-btn {
+    padding: 4px 10px; border: 1px solid #3a414d; border-radius: 6px;
+    background: none; color: #c3c9d1; font-size: 12px; cursor: pointer;
+  }
+  .text-btn:hover { background: #2b313b; }
+
+  /* ---------- Panel izquierdo: buscador y lista de chats ---------- */
   #sidebar {
     width: 300px; flex-shrink: 0; display: flex; flex-direction: column;
-    background: #1c2027; border-right: 1px solid #2b313b;
+    background: #1c2027; border-right: 1px solid #2b313b; position: relative;
   }
   #search {
     margin: 10px; padding: 9px 12px; border: 0; border-radius: 8px;
-    background: #2b313b; color: inherit; font: inherit; outline: none;
+    background: #2b313b; outline: none;
   }
   #list { flex: 1; overflow-y: auto; }
   .item {
@@ -30,32 +58,6 @@
   .item:hover { background: #232831; }
   .item.active { background: #2b313b; }
   .item-body { flex: 1; min-width: 0; }
-
-  /* Foto de perfil en círculo; debajo queda la inicial por si no hay foto */
-  .avatar {
-    position: relative; width: 40px; height: 40px; flex-shrink: 0; overflow: hidden;
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 50%; background: #3a414d; font-weight: 600;
-  }
-  .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-
-  /* Pie del panel: estado de la conexión y botón de salir */
-  #footer {
-    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
-    border-top: 1px solid #2b313b; font-size: 12px; color: #9aa3ad;
-  }
-  #conn { flex: 1; }
-  #quit {
-    padding: 3px 10px; border: 1px solid #3a414d; border-radius: 6px;
-    background: none; color: #9aa3ad; font: inherit; cursor: pointer;
-  }
-
-  /* Pantalla de vinculación con el código QR */
-  #overlay {
-    position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: 16px; background: #14171c;
-  }
-  #qr { padding: 12px; border-radius: 12px; background: #fff; }
   .item-name, .item-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .item-name { font-weight: 600; }
   .item-preview { font-size: 13px; color: #9aa3ad; }
@@ -67,62 +69,102 @@
   }
   .hint { padding: 14px 12px; color: #9aa3ad; font-size: 13px; }
 
-  /* Panel derecho: conversación */
+  /* Foto de perfil en círculo; debajo queda la inicial por si no hay foto */
+  .avatar {
+    position: relative; width: 40px; height: 40px; flex-shrink: 0; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 50%; background: #3a414d; font-weight: 600;
+  }
+  .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+  /* Pie del panel: estado de la conexión, ajustes y salir */
+  #footer {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px;
+    border-top: 1px solid #2b313b; font-size: 12px; color: #9aa3ad;
+  }
+  #conn { flex: 1; }
+  #footer .icon-btn { width: 32px; height: 32px; }
+  #footer .icon { width: 17px; height: 17px; }
+
+  /* Panel de ajustes del fondo: flota sobre el panel izquierdo para que el
+     chat siga a la vista y los cambios se vean al momento */
+  #settings {
+    position: absolute; left: 8px; right: 8px; bottom: 50px; z-index: 5;
+    padding: 12px; border: 1px solid #3a414d; border-radius: 10px;
+    background: #232831; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); font-size: 13px;
+  }
+  #settings h2 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; }
+  #settings h2 span { flex: 1; }
+  #settings .row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  #settings label { width: 78px; color: #9aa3ad; }
+  #settings select, #settings input[type=range] { flex: 1; min-width: 0; }
+  #settings select { padding: 4px; border: 1px solid #3a414d; border-radius: 6px; background: #2b313b; }
+  #settings input[type=color] { width: 40px; height: 26px; padding: 0; border: 0; background: none; }
+
+  /* ---------- Panel derecho: conversación ---------- */
   #chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #9aa3ad; }
   #header {
     display: flex; align-items: center; gap: 10px;
-    padding: 10px 16px; background: #1c2027; border-bottom: 1px solid #2b313b;
+    padding: 8px 16px; background: #1c2027; border-bottom: 1px solid #2b313b;
   }
   #title { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #remove {
-    padding: 4px 10px; border: 1px solid #3a414d; border-radius: 6px;
-    background: none; color: #9aa3ad; font: inherit; font-size: 12px; cursor: pointer;
+
+  /* Aviso de historial incompleto (tras quitar y volver a agregar un chat) */
+  #gap {
+    display: flex; align-items: center; gap: 8px; padding: 6px 16px;
+    background: #2a2618; border-bottom: 1px solid #4a4020; color: #e6d9a8; font-size: 13px;
   }
+  #gapText { flex: 1; }
+
   #messages {
     flex: 1; overflow-y: auto; padding: 16px;
     display: flex; flex-direction: column; gap: 6px;
+    background-color: #14171c;
   }
   .msg {
-    max-width: 70%; padding: 7px 11px; border-radius: 10px;
+    position: relative; max-width: 70%; padding: 6px 10px; border-radius: 10px;
     background: #252a33; align-self: flex-start;
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .msg.me { background: #1f5c56; align-self: flex-end; }
-  .msg { position: relative; }
-
-  /* Botones que aparecen al pasar el ratón por un mensaje */
-  .actions {
-    position: absolute; top: -14px; right: 6px; display: none; gap: 2px;
-    padding: 2px; border-radius: 8px; background: #2b313b; white-space: nowrap;
-  }
-  .msg:hover .actions { display: flex; }
-  .actions button {
-    padding: 2px 5px; border: 0; border-radius: 6px;
-    background: none; color: inherit; font: inherit; font-size: 14px; cursor: pointer;
-  }
-  .actions button:hover { background: #3a414d; }
-  .actions .emoji { display: none; }
-  .actions.open .emoji { display: inline; }
-  #older {
-    align-self: center; padding: 4px 12px; border: 1px solid #3a414d; border-radius: 8px;
-    background: none; color: #9aa3ad; font: inherit; font-size: 12px; cursor: pointer;
-  }
-
-  /* Barra "respondiendo a" sobre la caja de escritura */
-  #reply {
-    display: flex; align-items: center; gap: 10px; padding: 6px 12px;
-    background: #1c2027; border-left: 3px solid #7cc4ff; font-size: 13px;
-  }
-  #replyText { flex: 1; color: #c3c9d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #replyCancel { border: 0; background: none; color: #9aa3ad; font: inherit; cursor: pointer; }
-  .msg.sticker-msg { background: none; padding: 0; }
   .author { font-size: 12px; font-weight: 600; color: #7cc4ff; }
-  .time { font-size: 11px; color: #9aa3ad; margin-left: 10px; float: right; margin-top: 5px; }
-  .day {
+  .time { font-size: 11px; color: #aab3bd; margin-left: 10px; float: right; margin-top: 5px; }
+  .day, #older {
     align-self: center; margin: 8px 0; padding: 3px 10px; border-radius: 8px;
     background: #1c2027; color: #9aa3ad; font-size: 12px;
   }
+  #older { border: 1px solid #3a414d; cursor: pointer; }
+
+  /* Fotos, videos y GIF: un marco de tamaño conocido de antemano, para que el
+     chat no salte cuando terminan de cargar. De fondo, la miniatura borrosa. */
+  .msg.framed { padding: 4px; }
+  .msg.framed .author, .msg.framed .quote { margin: 2px 4px 4px; }
+  .msg.framed .caption { padding: 4px 6px 2px; }
+  .frame {
+    position: relative; max-width: 100%; overflow: hidden; border-radius: 8px;
+    background: #101317 center / cover no-repeat;
+  }
+  .frame img, .frame video { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .frame img { cursor: zoom-in; }
+  /* Hora sobre la foto cuando no hay pie de foto */
+  .frame .time {
+    position: absolute; right: 6px; bottom: 5px; float: none; margin: 0;
+    padding: 1px 6px; border-radius: 8px; background: rgba(0, 0, 0, 0.55); color: #fff;
+    pointer-events: none;
+  }
+  .frame video[controls] ~ .time { top: 5px; bottom: auto; } /* no tapar los controles */
+
+  .msg.sticker { background: none; padding: 0; }
+  .msg.sticker img { display: block; width: 140px; height: 140px; object-fit: contain; }
+  .msg.sticker .time { display: block; float: none; margin: 2px 0 0; }
+  .msg audio { display: block; width: 270px; max-width: 100%; height: 40px; }
+  .doc {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px;
+    background: rgba(0, 0, 0, 0.2); color: inherit; text-decoration: none;
+  }
+  .doc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .quote {
     margin-bottom: 4px; padding: 4px 8px; border-left: 3px solid #7cc4ff; border-radius: 6px;
     background: rgba(0, 0, 0, 0.2); font-size: 13px;
@@ -134,76 +176,184 @@
     background: #14171c; font-size: 13px;
   }
   .reactions:empty { display: none; }
-  .media { display: block; max-width: 100%; border-radius: 8px; margin-bottom: 4px; }
-  img.image { max-height: 320px; cursor: pointer; }
-  video.media { width: 300px; max-height: 320px; }
-  audio.media { width: 260px; }
-  .media.sticker { width: 140px; height: 140px; object-fit: contain; }
+
+  /* Botones que aparecen al pasar el ratón por un mensaje */
+  .actions {
+    position: absolute; top: -24px; right: 6px; z-index: 1; display: none; gap: 2px;
+    padding: 2px; border-radius: 8px; background: #2b313b; white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  }
+  .msg:hover .actions { display: flex; }
+  .actions button {
+    display: flex; align-items: center; padding: 3px 5px; border: 0; border-radius: 6px;
+    background: none; font-size: 15px; cursor: pointer;
+  }
+  .actions button:hover { background: #3a414d; }
+  .actions .icon { width: 16px; height: 16px; }
+  .actions .emoji { display: none; }
+  .actions.open .emoji { display: flex; }
+
+  /* Barra "respondiendo a" sobre la caja de escritura */
+  #reply {
+    display: flex; align-items: center; gap: 10px; padding: 6px 12px;
+    background: #1c2027; border-left: 3px solid #7cc4ff; font-size: 13px;
+  }
+  #replyText { flex: 1; color: #c3c9d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #reply .icon-btn { width: 28px; height: 28px; }
 
   /* Caja de escritura */
-  #form { display: flex; gap: 8px; padding: 10px; background: #1c2027; }
-  #attach { display: flex; align-items: center; padding: 0 6px; font-size: 20px; cursor: pointer; }
+  #form { display: flex; align-items: center; gap: 6px; padding: 8px 10px; background: #1c2027; }
+  #attachWrap { position: relative; }
+  #attachMenu {
+    position: absolute; left: 0; bottom: 48px; z-index: 5; min-width: 190px; padding: 6px;
+    border: 1px solid #3a414d; border-radius: 10px; background: #232831;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+  #attachMenu button {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px;
+    border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left;
+  }
+  #attachMenu button:hover { background: #2b313b; }
   #input {
-    flex: 1; height: 42px; resize: none; padding: 10px; border: 0; border-radius: 8px;
-    background: #2b313b; color: inherit; font: inherit; outline: none;
+    flex: 1; height: 42px; resize: none; padding: 10px 14px; border: 0; border-radius: 21px;
+    background: #2b313b; outline: none;
   }
-  #form button {
-    padding: 0 18px; border: 0; border-radius: 8px;
-    background: #2a8f85; color: #fff; font: inherit; cursor: pointer;
+  #send { background: #2a8f85; color: #fff; }
+  #send:hover { background: #33a599; color: #fff; }
+  #notice { padding: 0 12px 6px; background: #1c2027; color: #ff8a80; font-size: 12px; }
+  #notice:empty { display: none; }
+
+  /* ---------- Pantallas superpuestas ---------- */
+  #overlay, #viewer {
+    position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 16px;
   }
-  #status { padding: 0 12px 6px; background: #1c2027; color: #ff8a80; font-size: 12px; }
-  #status:empty { display: none; }
+  #overlay { background: #14171c; }
+  #qr { padding: 12px; border-radius: 12px; background: #fff; }
+  /* Visor de fotos a tamaño grande */
+  #viewer { background: rgba(0, 0, 0, 0.88); cursor: zoom-out; }
+  #viewerImg { max-width: 94vw; max-height: 94vh; border-radius: 6px; cursor: default; }
+  #viewerClose { position: absolute; top: 12px; right: 12px; color: #fff; }
 </style>
 </head>
 <body>
   <aside id="sidebar">
     <input id="search" type="search" placeholder="Buscar contacto, grupo o número" autocomplete="off">
     <div id="list"></div>
+
+    <div id="settings" hidden>
+      <h2><span>Fondo del chat</span>
+        <button class="icon-btn" id="settingsClose" title="Cerrar"><svg class="icon"><use href="#i-x"/></svg></button>
+      </h2>
+      <div class="row">
+        <button class="text-btn" id="bgPick">Elegir imagen</button>
+        <button class="text-btn" id="bgRemove">Quitar imagen</button>
+        <input type="file" id="bgFile" accept="image/*" hidden>
+      </div>
+      <div class="row">
+        <label for="bgFit">Encaje</label>
+        <select id="bgFit">
+          <option value="cover">Cubrir todo</option>
+          <option value="contain">Ver entera</option>
+          <option value="tile">Mosaico</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="bgPos">Posición</label>
+        <select id="bgPos">
+          <option value="center">Centro</option>
+          <option value="top">Arriba</option>
+          <option value="bottom">Abajo</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="bgDim">Oscurecer</label>
+        <input type="range" id="bgDim" min="0" max="90" step="5">
+      </div>
+      <div class="row">
+        <label for="bgColor">Color</label>
+        <input type="color" id="bgColor">
+      </div>
+    </div>
+
     <div id="footer">
       <span id="conn">Conectando…</span>
-      <button id="quit" title="Cerrar wachat">Salir</button>
+      <button class="icon-btn" id="settingsOpen" title="Fondo del chat"><svg class="icon"><use href="#i-image"/></svg></button>
+      <button class="icon-btn" id="quit" title="Cerrar wachat"><svg class="icon"><use href="#i-power"/></svg></button>
     </div>
   </aside>
-
-  <div id="overlay" hidden>
-    <img id="qr" alt="Código QR para vincular">
-    <div>Escanea el código: WhatsApp &gt; Dispositivos vinculados &gt; Vincular un dispositivo</div>
-  </div>
 
   <main id="chat">
     <div id="empty">Busca un contacto o grupo para empezar</div>
     <div id="header" hidden>
       <div id="headerAvatar"></div>
       <div id="title"></div>
-      <button id="remove" title="Quitar este chat de la lista">Quitar</button>
+      <button class="text-btn" id="remove" title="Quitar este chat de la lista">Quitar</button>
+    </div>
+    <div id="gap" hidden>
+      <span id="gapText"></span>
+      <button class="text-btn" id="gapFill">Recuperar</button>
+      <button class="text-btn" id="gapDismiss">Ignorar</button>
     </div>
     <div id="messages" hidden></div>
     <div id="reply" hidden>
       <div id="replyText"></div>
-      <button id="replyCancel" title="Cancelar respuesta">✕</button>
+      <button class="icon-btn" id="replyCancel" title="Cancelar respuesta"><svg class="icon"><use href="#i-x"/></svg></button>
     </div>
     <form id="form" hidden>
-      <label id="attach" title="Adjuntar archivo">📎<input type="file" id="file" multiple hidden></label>
+      <div id="attachWrap">
+        <button type="button" class="icon-btn" id="attach" title="Adjuntar"><svg class="icon"><use href="#i-clip"/></svg></button>
+        <div id="attachMenu" hidden>
+          <button type="button" id="pickMedia"><svg class="icon"><use href="#i-image"/></svg>Fotos y videos</button>
+          <button type="button" id="pickDoc"><svg class="icon"><use href="#i-file"/></svg>Documento</button>
+        </div>
+        <input type="file" id="fileMedia" accept="image/*,video/*" multiple hidden>
+        <input type="file" id="fileDoc" multiple hidden>
+      </div>
       <textarea id="input" placeholder="Escribe un mensaje"></textarea>
-      <button>Enviar</button>
+      <button class="icon-btn" id="send" title="Enviar"><svg class="icon"><use href="#i-send"/></svg></button>
     </form>
-    <div id="status"></div>
+    <div id="notice"></div>
   </main>
+
+  <div id="overlay" hidden>
+    <img id="qr" alt="Código QR para vincular">
+    <div>Escanea el código: WhatsApp &gt; Dispositivos vinculados &gt; Vincular un dispositivo</div>
+  </div>
+
+  <div id="viewer" hidden>
+    <button class="icon-btn" id="viewerClose" title="Cerrar"><svg class="icon"><use href="#i-x"/></svg></button>
+    <img id="viewerImg" alt="">
+  </div>
+
+  <!-- Iconos de línea, del conjunto libre Feather (licencia MIT, feathericons.com).
+       Se definen una vez y se reutilizan con <use href="#i-nombre">. -->
+  <svg hidden>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></symbol>
+  </svg>
 
 <script>
   const $ = id => document.getElementById(id);
   const search = $('search'), list = $('list');
   const empty = $('empty'), header = $('header'), title = $('title');
-  const box = $('messages'), form = $('form'), input = $('input'), status = $('status');
+  const box = $('messages'), form = $('form'), input = $('input'), notice = $('notice');
 
   // ---------- Estado ----------
-  let chats = [];        // chats agregados, tal como los devuelve /chats
-  let current = null;    // identificador del chat abierto
+  let chats = [];          // chats de la lista, tal como los devuelve /chats
+  let current = null;      // identificador del chat abierto
   const shown = new Map(); // mensajes dibujados en el chat abierto: ID -> elemento
-  let lastDay = '';      // día del último mensaje dibujado
-  let replyTo = null;    // ID del mensaje al que se está respondiendo
-  const PAGE = 200;      // mensajes que se cargan de cada vez
-  let limit = PAGE;      // cuántos mensajes del chat abierto se han pedido
+  let lastDay = '';        // día del último mensaje dibujado
+  let replyTo = null;      // ID del mensaje al que se está respondiendo
+  const PAGE = 200;        // mensajes que se cargan de cada vez
+  let limit = PAGE;        // cuántos mensajes del chat abierto se han pedido
+  let settings = null;     // preferencias de apariencia, tal como las devuelve /settings
 
   // Emojis que se ofrecen para reaccionar.
   const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -213,6 +363,11 @@
     image: '📷 Foto', video: '🎥 Video', gif: 'GIF',
     audio: '🎤 Audio', sticker: 'Sticker', document: '📄 Documento',
   };
+
+  // Tamaño en pantalla de fotos y videos (en píxeles).
+  const FRAME_MAX_W = 330, FRAME_MAX_H = 360, FRAME_MIN = 140, FRAME_UNKNOWN = 260;
+
+  // ---------- Utilidades ----------
 
   // Petición al programa. Lanza un error con el texto de la respuesta si falla.
   async function api(path, options) {
@@ -229,14 +384,39 @@
     });
   }
 
+  // Crea un elemento con una clase y, opcionalmente, un texto.
+  function make(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  // Crea un icono de línea a partir de su nombre (ver los <symbol> del HTML).
+  function icon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'icon');
+    const use = document.createElementNS(NS, 'use');
+    use.setAttribute('href', '#i-' + name);
+    svg.append(use);
+    return svg;
+  }
+
+  function hourText(date) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function currentChat() {
+    return chats.find(c => c.jid === current);
+  }
+
   // ---------- Panel izquierdo ----------
 
   // Crea el círculo de un chat: la foto de perfil si la hay y, si no, la
   // inicial del nombre. Sin identificador (resultados de búsqueda) solo la inicial.
   function makeAvatar(name, jid) {
-    const el = document.createElement('div');
-    el.className = 'avatar';
-    el.textContent = ([...name.trim()][0] || '?').toUpperCase();
+    const el = make('div', 'avatar', ([...name.trim()][0] || '?').toUpperCase());
     if (jid) {
       const img = document.createElement('img');
       img.alt = '';
@@ -248,24 +428,13 @@
     return el;
   }
 
-  // Crea una fila del panel (chat agregado o resultado de búsqueda).
+  // Crea una fila del panel (chat de la lista o resultado de búsqueda).
   function makeItem(name, preview, side, onClick, jid) {
-    const item = document.createElement('div');
-    item.className = 'item';
+    const item = make('div', 'item');
     item.onclick = onClick;
-    item.append(makeAvatar(name, jid));
-
-    const body = document.createElement('div');
-    body.className = 'item-body';
-    const nameEl = document.createElement('div');
-    nameEl.className = 'item-name';
-    nameEl.textContent = name;
-    const previewEl = document.createElement('div');
-    previewEl.className = 'item-preview';
-    previewEl.textContent = preview;
-    body.append(nameEl, previewEl);
-
-    item.append(body);
+    const body = make('div', 'item-body');
+    body.append(make('div', 'item-name', name), make('div', 'item-preview', preview));
+    item.append(makeAvatar(name, jid), body);
     if (side) item.append(side);
     return item;
   }
@@ -275,35 +444,21 @@
     if (!ts) return '';
     const date = new Date(ts * 1000);
     const today = date.toDateString() === new Date().toDateString();
-    return today
-      ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+    return today ? hourText(date) : date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
   }
 
-  // Dibuja la lista de chats agregados.
+  // Dibuja la lista de chats.
   function renderChats() {
     if (search.value.trim()) return; // hay una búsqueda en pantalla: no se pisa
     list.replaceChildren();
     if (chats.length === 0) {
-      const hint = document.createElement('div');
-      hint.className = 'hint';
-      hint.textContent = 'Aún no agregaste chats. Usa el buscador de arriba.';
-      list.append(hint);
+      list.append(make('div', 'hint', 'Aún no agregaste chats. Usa el buscador de arriba.'));
       return;
     }
     for (const chat of chats) {
-      const side = document.createElement('div');
-      side.className = 'item-side';
-      const time = document.createElement('div');
-      time.className = 'item-time';
-      time.textContent = shortTime(chat.lastTs);
-      side.append(time);
-      if (chat.unread) {
-        const badge = document.createElement('div');
-        badge.className = 'badge';
-        badge.textContent = chat.unread;
-        side.append(badge);
-      }
+      const side = make('div', 'item-side');
+      side.append(make('div', 'item-time', shortTime(chat.lastTs)));
+      if (chat.unread) side.append(make('div', 'badge', chat.unread));
 
       const preview = chat.lastText || KIND_LABEL[chat.lastKind] || '';
       const item = makeItem(chat.name, preview, side, () => openChat(chat.jid), chat.jid);
@@ -315,6 +470,7 @@
   async function loadChats() {
     chats = await (await api('/chats')).json();
     renderChats();
+    updateGap();
   }
 
   // Búsqueda: espera a que dejes de escribir para no consultar en cada tecla.
@@ -331,10 +487,7 @@
     if (search.value.trim() !== q) return; // el texto cambió mientras se buscaba
     list.replaceChildren();
     if (results.length === 0) {
-      const hint = document.createElement('div');
-      hint.className = 'hint';
-      hint.textContent = 'Sin resultados. También puedes escribir un número con código de país.';
-      list.append(hint);
+      list.append(make('div', 'hint', 'Sin resultados. También puedes escribir un número con código de país.'));
       return;
     }
     for (const r of results) {
@@ -355,16 +508,17 @@
   // Abre un chat: carga del disco sus últimos mensajes.
   async function openChat(jid) {
     current = jid;
-    const chat = chats.find(c => c.jid === jid);
+    const chat = currentChat();
 
     empty.hidden = true;
     header.hidden = box.hidden = form.hidden = false;
     title.textContent = chat ? chat.name : jid;
     $('headerAvatar').replaceChildren(makeAvatar(title.textContent, jid));
-    status.textContent = '';
+    notice.textContent = '';
     limit = PAGE;
     setReply(null);
     renderChats();
+    updateGap();
 
     await loadMessages();
     box.scrollTop = box.scrollHeight;
@@ -372,15 +526,33 @@
     markRead();
   }
 
+  // Vuelve a la pantalla vacía (tras quitar el chat abierto).
+  function closeChat() {
+    current = null;
+    empty.hidden = false;
+    header.hidden = box.hidden = form.hidden = true;
+    setReply(null);
+    updateGap();
+  }
+
+  $('remove').addEventListener('click', async () => {
+    const question = '¿Quitar este chat de la lista?\n\nSus mensajes guardados se conservan, ' +
+      'pero lo que llegue mientras no esté en la lista no se guardará.';
+    if (!current || !confirm(question)) return;
+    await api('/chats?chat=' + encodeURIComponent(current), { method: 'DELETE' });
+    closeChat();
+    loadChats();
+  });
+
   // Marca como leído el chat abierto, pero solo si de verdad lo estás viendo:
   // con la pestaña visible y la ventana activa. Así el otro lado no recibe
   // el doble check azul por mensajes que no has visto.
   function markRead() {
-    const chat = chats.find(c => c.jid === current);
+    const chat = currentChat();
     if (!chat || !chat.unread) return;
     if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
     postJSON('/read', { chat: current }).catch(err => {
-      status.textContent = 'No se pudo marcar como leído: ' + err.message;
+      notice.textContent = 'No se pudo marcar como leído: ' + err.message;
     });
   }
 
@@ -402,37 +574,56 @@
     // Botón del principio del chat. Si llegaron tantos mensajes como se
     // pidieron, puede haber más guardados en disco; si no, ya se ve todo lo
     // guardado y lo único que queda es pedir más al móvil.
-    const older = document.createElement('button');
+    const older = make('button');
     older.id = 'older';
     if (msgs.length === limit) {
       older.textContent = 'Cargar mensajes anteriores';
       older.onclick = () => loadOlder();
     } else {
       older.textContent = 'Pedir mensajes anteriores al móvil';
-      older.onclick = requestHistory;
+      older.onclick = () => requestHistory(false);
     }
     box.append(older);
     msgs.forEach(addMessage);
   }
 
-  // Pide al móvil mensajes más antiguos de este chat. Llegan al cabo de unos
-  // segundos con un aviso "history" (ver más abajo).
-  async function requestHistory() {
+  // Carga más mensajes antiguos sin mover lo que estás leyendo.
+  async function loadOlder(extra = PAGE) {
+    const fromBottom = box.scrollHeight - box.scrollTop;
+    limit += extra;
+    await loadMessages();
+    box.scrollTop = box.scrollHeight - fromBottom;
+  }
+
+  // Pide al móvil mensajes de este chat que no están guardados. Llegan al
+  // cabo de unos segundos con un aviso "history" (ver más abajo).
+  //   gap = false: mensajes anteriores al más antiguo guardado.
+  //   gap = true: los que faltan por haber quitado el chat de la lista.
+  async function requestHistory(gap) {
     try {
-      await postJSON('/history', { chat: current });
-      status.textContent = 'Pedido al móvil. Puede tardar unos segundos; el teléfono debe tener internet.';
+      await postJSON('/history', { chat: current, gap });
+      notice.textContent = 'Pedido al móvil. Puede tardar unos segundos; el teléfono debe tener internet.';
     } catch (err) {
-      status.textContent = 'No se pudo pedir el historial: ' + err.message;
+      notice.textContent = 'No se pudo pedir el historial: ' + err.message;
     }
   }
 
-  // Carga más mensajes antiguos sin mover lo que estás leyendo.
-  async function loadOlder(extra = PAGE) {
-    const before = box.scrollHeight;
-    limit += extra;
-    await loadMessages();
-    box.scrollTop = box.scrollHeight - before;
+  // Muestra u oculta el aviso de historial incompleto del chat abierto.
+  function updateGap() {
+    const chat = currentChat();
+    const from = chat && chat.gapFrom;
+    $('gap').hidden = !from;
+    if (!from) return;
+    const date = new Date(from * 1000).toLocaleDateString([], { day: 'numeric', month: 'long' });
+    $('gapText').textContent =
+      'Puede faltar historial desde el ' + date + ': lo que llegó mientras este chat no estaba en la lista.';
   }
+
+  $('gapFill').addEventListener('click', () => requestHistory(true));
+  $('gapDismiss').addEventListener('click', async () => {
+    await postJSON('/gap', { chat: current });
+    loadChats();
+  });
 
   // Activa o cancela la respuesta a un mensaje (null la cancela).
   function setReply(m) {
@@ -451,63 +642,45 @@
     try {
       await postJSON('/react', { chat: m.chat, id: m.id, emoji });
     } catch (err) {
-      status.textContent = 'No se pudo reaccionar: ' + err.message;
+      notice.textContent = 'No se pudo reaccionar: ' + err.message;
     }
   }
 
   // Crea los botones de un mensaje: responder y reaccionar.
   function actionButtons(m) {
-    const actions = document.createElement('div');
-    actions.className = 'actions';
+    const actions = make('div', 'actions');
 
-    const button = (label, tip, onClick, className) => {
-      const b = document.createElement('button');
+    const button = (content, tip, onClick, className) => {
+      const b = make('button', className);
       b.type = 'button';
-      b.textContent = label;
       b.title = tip;
       b.onclick = onClick;
-      if (className) b.className = className;
+      b.append(content);
       actions.append(b);
     };
 
-    button('↩', 'Responder', () => setReply(m));
+    button(icon('reply'), 'Responder', () => setReply(m));
     // El botón de la cara despliega los emojis; elegir uno los vuelve a plegar.
-    button('🙂', 'Reaccionar', () => actions.classList.toggle('open'));
+    button(icon('smile'), 'Reaccionar', () => actions.classList.toggle('open'));
     for (const emoji of REACTIONS) {
       button(emoji, 'Reaccionar con ' + emoji, () => { actions.classList.remove('open'); react(m, emoji); }, 'emoji');
     }
-    button('✕', 'Quitar mi reacción', () => { actions.classList.remove('open'); react(m, ''); }, 'emoji');
+    button(icon('x'), 'Quitar mi reacción', () => { actions.classList.remove('open'); react(m, ''); }, 'emoji');
     return actions;
   }
-
-  // Vuelve a la pantalla vacía (tras quitar el chat abierto).
-  function closeChat() {
-    current = null;
-    empty.hidden = false;
-    header.hidden = box.hidden = form.hidden = true;
-    setReply(null);
-  }
-
-  $('remove').addEventListener('click', async () => {
-    if (!current || !confirm('¿Quitar este chat de la lista? Los mensajes guardados se conservan.')) return;
-    await api('/chats?chat=' + encodeURIComponent(current), { method: 'DELETE' });
-    closeChat();
-    loadChats();
-  });
 
   // Añade el texto al elemento convirtiendo las URL en enlaces.
   // Se usan nodos de texto, nunca innerHTML, para no ejecutar HTML ajeno.
   function appendText(el, text) {
     text.split(/(https?:\/\/\S+)/g).forEach((part, i) => {
       if (i % 2 === 1) {
-        const a = document.createElement('a');
+        const a = make('a', '', part);
         a.href = part;
-        a.textContent = part;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
-        el.appendChild(a);
+        el.append(a);
       } else if (part) {
-        el.appendChild(document.createTextNode(part));
+        el.append(part);
       }
     });
   }
@@ -517,63 +690,65 @@
     const day = date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (day === lastDay) return;
     lastDay = day;
-    const el = document.createElement('div');
-    el.className = 'day';
-    el.textContent = day;
-    box.appendChild(el);
-  }
-
-  // Crea el elemento multimedia de un mensaje (null si es solo texto).
-  // El archivo se pide a /media/ID y solo entonces se descarga de WhatsApp.
-  function mediaElement(m) {
-    const src = '/media/' + encodeURIComponent(m.id) + '?chat=' + encodeURIComponent(m.chat);
-    let el;
-    switch (m.kind) {
-      case 'image':
-      case 'sticker':
-        el = document.createElement('img');
-        el.loading = 'lazy'; // se descarga al entrar en pantalla
-        el.src = src;
-        if (m.kind === 'image') el.onclick = () => window.open(src, '_blank');
-        break;
-      case 'video':
-        el = document.createElement('video');
-        el.controls = true;
-        el.preload = 'none'; // se descarga al pulsar reproducir
-        if (m.thumb) el.poster = 'data:image/jpeg;base64,' + m.thumb;
-        el.src = src;
-        break;
-      case 'gif':
-        el = document.createElement('video');
-        el.autoplay = el.loop = el.muted = true;
-        el.playsInline = true;
-        el.src = src;
-        break;
-      case 'audio':
-        el = document.createElement('audio');
-        el.controls = true;
-        el.preload = 'none';
-        el.src = src;
-        break;
-      case 'document':
-        el = document.createElement('a');
-        el.href = src;
-        el.download = m.fileName || 'archivo';
-        el.textContent = '📄 ' + (m.fileName || 'Documento');
-        break;
-      default:
-        return null;
-    }
-    el.classList.add('media', m.kind);
-    return el;
+    box.append(make('div', 'day', day));
   }
 
   // Muestra las reacciones de un mensaje: los emojis distintos y, si hay
   // más de una, el total.
   function setReactions(el, reactions) {
-    const pill = el.querySelector('.reactions');
-    const list = reactions || [];
-    pill.textContent = [...new Set(list)].join('') + (list.length > 1 ? ' ' + list.length : '');
+    const all = reactions || [];
+    el.querySelector('.reactions').textContent =
+      [...new Set(all)].join('') + (all.length > 1 ? ' ' + all.length : '');
+  }
+
+  // Dirección de la multimedia de un mensaje. El archivo solo se descarga
+  // de WhatsApp cuando la página lo pide.
+  function mediaSrc(m) {
+    return '/media/' + encodeURIComponent(m.id) + '?chat=' + encodeURIComponent(m.chat);
+  }
+
+  // Calcula el tamaño en pantalla de una foto o video a partir de su tamaño
+  // real: se reduce hasta caber en el máximo, sin bajar de un mínimo. Las muy
+  // alargadas se recortan dentro del marco y se ven enteras al abrirlas.
+  function frameSize(m) {
+    if (!m.w || !m.h) return { w: FRAME_UNKNOWN, h: FRAME_UNKNOWN };
+    const scale = Math.min(FRAME_MAX_W / m.w, FRAME_MAX_H / m.h, 1);
+    return {
+      w: Math.min(FRAME_MAX_W, Math.max(FRAME_MIN, Math.round(m.w * scale))),
+      h: Math.min(FRAME_MAX_H, Math.max(FRAME_MIN, Math.round(m.h * scale))),
+    };
+  }
+
+  // Crea el marco de una foto, video o GIF. Su tamaño se fija antes de que
+  // cargue el contenido y, mientras tanto, muestra la miniatura borrosa.
+  function mediaFrame(m) {
+    const size = frameSize(m);
+    const frame = make('div', 'frame');
+    frame.style.width = size.w + 'px';
+    frame.style.height = size.h + 'px';
+    if (m.thumb) frame.style.backgroundImage = 'url(data:image/jpeg;base64,' + m.thumb + ')';
+
+    const src = mediaSrc(m);
+    let media;
+    if (m.kind === 'image') {
+      media = document.createElement('img');
+      media.alt = '';
+      media.loading = 'lazy'; // se descarga al entrar en pantalla
+      media.onclick = () => openViewer(src);
+    } else {
+      media = document.createElement('video');
+      if (m.kind === 'gif') {
+        media.autoplay = media.loop = media.muted = true;
+        media.playsInline = true;
+      } else {
+        media.controls = true;
+        media.preload = 'none'; // se descarga al pulsar reproducir
+        if (m.thumb) media.poster = 'data:image/jpeg;base64,' + m.thumb;
+      }
+    }
+    media.src = src;
+    frame.append(media);
+    return { frame, width: size.w };
   }
 
   // Dibuja un mensaje en el chat abierto.
@@ -583,61 +758,179 @@
     // Solo baja al final si ya estabas abajo o el mensaje es tuyo.
     const stick = m.fromMe || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
 
-    const el = document.createElement('div');
-    el.className = 'msg' + (m.fromMe ? ' me' : '') + (m.kind === 'sticker' ? ' sticker-msg' : '');
-
-    if (m.author) {
-      const author = document.createElement('div');
-      author.className = 'author';
-      author.textContent = m.author;
-      el.appendChild(author);
-    }
+    const el = make('div', 'msg' + (m.fromMe ? ' me' : ''));
+    if (m.author) el.append(make('div', 'author', m.author));
 
     // Mensaje al que responde, si lo hay.
     if (m.quoteText) {
-      const quote = document.createElement('div');
-      quote.className = 'quote';
-      const quoteAuthor = document.createElement('div');
-      quoteAuthor.className = 'quote-author';
-      quoteAuthor.textContent = m.quoteAuthor || '';
-      const quoteText = document.createElement('div');
-      quoteText.className = 'quote-text';
-      quoteText.textContent = m.quoteText;
-      quote.append(quoteAuthor, quoteText);
-      el.appendChild(quote);
+      const quote = make('div', 'quote');
+      quote.append(make('div', 'quote-author', m.quoteAuthor || ''), make('div', 'quote-text', m.quoteText));
+      el.append(quote);
     }
-
-    const media = mediaElement(m);
-    if (media) {
-      el.appendChild(media);
-      // Al cargarse cambia de tamaño: se recoloca el final si corresponde.
-      const loaded = m.kind === 'gif' ? 'loadeddata' : 'load';
-      if (stick) media.addEventListener(loaded, () => { box.scrollTop = box.scrollHeight; });
-    }
-    if (m.text) appendText(el, m.text);
 
     const date = new Date(m.ts * 1000);
-    const time = document.createElement('span');
-    time.className = 'time';
-    time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    el.appendChild(time);
+    const time = make('span', 'time', hourText(date));
+    let timeHome = el; // dónde va la hora: por defecto, al final de la burbuja
 
-    const reactions = document.createElement('div');
-    reactions.className = 'reactions';
-    el.appendChild(reactions);
+    // Contenido multimedia, según el tipo de mensaje.
+    if (m.kind === 'image' || m.kind === 'video' || m.kind === 'gif') {
+      const { frame, width } = mediaFrame(m);
+      el.classList.add('framed');
+      el.style.maxWidth = (width + 8) + 'px'; // la burbuja mide lo que el marco
+      el.append(frame);
+      if (!m.text) timeHome = frame; // sin pie de foto, la hora va sobre la imagen
+    } else if (m.kind === 'sticker') {
+      el.classList.add('sticker');
+      const img = document.createElement('img');
+      img.alt = 'Sticker';
+      img.loading = 'lazy';
+      img.src = mediaSrc(m);
+      el.append(img);
+    } else if (m.kind === 'audio') {
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.preload = 'none';
+      audio.src = mediaSrc(m);
+      el.append(audio);
+    } else if (m.kind === 'document') {
+      const doc = make('a', 'doc');
+      doc.href = mediaSrc(m);
+      doc.download = m.fileName || 'archivo';
+      doc.append(icon('file'), make('span', '', m.fileName || 'Documento'));
+      el.append(doc);
+    }
+
+    // Texto o pie de foto. La hora va dentro, al final de la última línea.
+    if (m.text) {
+      const text = make('div', el.classList.contains('framed') ? 'caption' : '');
+      appendText(text, m.text);
+      el.append(text);
+      timeHome = text;
+    }
+    timeHome.append(time);
+
+    el.append(make('div', 'reactions'));
     setReactions(el, m.reactions);
-    el.appendChild(actionButtons(m));
+    el.append(actionButtons(m));
 
     addDaySeparator(date);
     shown.set(m.id, el);
-    box.appendChild(el);
+    box.append(el);
     if (stick) box.scrollTop = box.scrollHeight;
   }
 
-  // ---------- Mensajes en vivo ----------
+  // ---------- Visor de fotos ----------
 
-  // Un mensaje nuevo de cualquier chat agregado: actualiza el panel izquierdo
-  // y, si es del chat abierto, lo dibuja.
+  function openViewer(src) {
+    $('viewerImg').src = src;
+    $('viewer').hidden = false;
+  }
+
+  function closeViewer() {
+    $('viewer').hidden = true;
+    $('viewerImg').removeAttribute('src'); // libera la imagen grande de la memoria
+  }
+
+  // Se cierra con la X, con Escape o pulsando fuera de la foto.
+  $('viewer').addEventListener('click', e => { if (e.target !== $('viewerImg')) closeViewer(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('viewer').hidden) closeViewer();
+  });
+
+  // ---------- Fondo del chat ----------
+
+  // Aplica al chat las preferencias de fondo: un color y, encima, la imagen
+  // con una capa oscura para que las burbujas se lean bien.
+  function applyBackground() {
+    const s = settings;
+    box.style.backgroundColor = s.bgColor;
+    if (!s.hasBg) {
+      box.style.backgroundImage = 'none';
+      return;
+    }
+    const dim = 'rgba(20, 23, 28, ' + (s.bgDim / 100) + ')';
+    const tile = s.bgFit === 'tile';
+    // Dos capas: primero el oscurecido (un degradado de un solo color) y debajo la imagen.
+    box.style.backgroundImage = 'linear-gradient(' + dim + ', ' + dim + '), url(/background?v=' + s.bgVersion + ')';
+    box.style.backgroundSize = 'auto, ' + (tile ? 'auto' : s.bgFit);
+    box.style.backgroundRepeat = 'repeat, ' + (tile ? 'repeat' : 'no-repeat');
+    box.style.backgroundPosition = 'center, center ' + s.bgPos;
+  }
+
+  // Pone en los controles del panel los valores actuales.
+  function showSettings() {
+    $('bgFit').value = settings.bgFit;
+    $('bgPos').value = settings.bgPos;
+    $('bgDim').value = settings.bgDim;
+    $('bgColor').value = settings.bgColor;
+    $('bgRemove').disabled = !settings.hasBg;
+  }
+
+  function useSettings(s) {
+    settings = s;
+    applyBackground();
+    showSettings();
+  }
+
+  async function loadSettings() {
+    useSettings(await (await api('/settings')).json());
+  }
+
+  // Guarda las preferencias un momento después del último cambio, para no
+  // escribir en disco con cada paso del deslizador.
+  let saveTimer;
+  function settingChanged() {
+    settings.bgFit = $('bgFit').value;
+    settings.bgPos = $('bgPos').value;
+    settings.bgDim = Number($('bgDim').value);
+    settings.bgColor = $('bgColor').value;
+    applyBackground(); // el cambio se ve al momento
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => postJSON('/settings', settings).catch(() => {}), 400);
+  }
+
+  for (const id of ['bgFit', 'bgPos', 'bgDim', 'bgColor']) {
+    $(id).addEventListener('input', settingChanged);
+  }
+
+  // Reduce la imagen elegida al tamaño de la pantalla antes de guardarla: una
+  // foto de cámara a tamaño completo ocuparía decenas de MB de memoria.
+  async function pickBackground(file) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxW = Math.min(2560, Math.round(screen.width * devicePixelRatio));
+      const maxH = Math.min(1600, Math.round(screen.height * devicePixelRatio));
+      // Lo justo para cubrir la pantalla, y nunca más grande que el original.
+      const scale = Math.min(1, Math.max(maxW / bitmap.width, maxH / bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+
+      const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.85));
+      const res = await api('/background', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      useSettings(await res.json());
+    } catch (err) {
+      notice.textContent = 'No se pudo usar esa imagen: ' + err.message;
+    }
+  }
+
+  $('bgPick').addEventListener('click', () => $('bgFile').click());
+  $('bgFile').addEventListener('change', () => {
+    if ($('bgFile').files[0]) pickBackground($('bgFile').files[0]);
+    $('bgFile').value = '';
+  });
+  $('bgRemove').addEventListener('click', async () => {
+    useSettings(await (await api('/background', { method: 'DELETE' })).json());
+  });
+  $('settingsOpen').addEventListener('click', () => { $('settings').hidden = !$('settings').hidden; });
+  $('settingsClose').addEventListener('click', () => { $('settings').hidden = true; });
+
+  // ---------- Avisos en vivo ----------
+
+  // Un mensaje nuevo de cualquier chat de la lista: actualiza el panel
+  // izquierdo y, si es del chat abierto, lo dibuja.
   function onLiveMessage(m) {
     const chat = chats.find(c => c.jid === m.chat);
     if (chat) {
@@ -663,15 +956,17 @@
     const el = r.chat === current && shown.get(r.id);
     if (el) setReactions(el, r.reactions);
   });
-  // El móvil respondió a una petición de mensajes antiguos.
-  events.addEventListener('history', e => {
+
+  // El móvil respondió a una petición de historial.
+  events.addEventListener('history', async e => {
     const h = JSON.parse(e.data);
+    await loadChats(); // el aviso de historial incompleto puede haber cambiado
     if (h.chat !== current) return;
     if (h.count === 0) {
-      status.textContent = 'El móvil no devolvió mensajes más antiguos.';
+      notice.textContent = 'El móvil no devolvió mensajes que no estuvieran ya guardados.';
       return;
     }
-    status.textContent = '';
+    notice.textContent = '';
     loadOlder(h.count); // amplía lo cargado para que se vean los recién llegados
   });
 
@@ -681,13 +976,14 @@
     if (chat) chat.unread = 0;
     renderChats();
   });
-  // Estado de la conexión con WhatsApp, que antes se veía en la consola.
+
+  // Estado de la conexión con WhatsApp.
   const STATUS_TEXT = {
     connecting: 'Conectando…',
     connected: 'Conectado',
     qr: 'Esperando vinculación',
-    'qr-expired': 'El código QR caducó. Pulsa Salir y abre wachat de nuevo.',
-    loggedout: 'Sesión cerrada desde el móvil. Pulsa Salir, borra session.db y abre wachat de nuevo.',
+    'qr-expired': 'El código QR caducó. Cierra wachat y ábrelo de nuevo.',
+    loggedout: 'Sesión cerrada desde el móvil. Cierra wachat, borra session.db y ábrelo de nuevo.',
   };
 
   function setStatus(state) {
@@ -712,6 +1008,7 @@
 
   events.onopen = async () => {
     setStatus((await (await api('/status')).json()).state);
+    if (!settings) await loadSettings();
     await loadChats();
     if (current) openChat(current);
     else if (chats.length > 0) openChat(chats[0].jid);
@@ -723,13 +1020,13 @@
     const text = input.value.trim();
     if (!text || !current) return;
     input.value = '';
-    status.textContent = '';
+    notice.textContent = '';
     try {
       await postJSON('/send', { chat: current, text, replyTo: replyTo || '' });
       setReply(null);
     } catch (err) {
       input.value = text; // devuelve el texto para reintentar
-      status.textContent = 'No se pudo enviar: ' + err.message;
+      notice.textContent = 'No se pudo enviar: ' + err.message;
     }
   }
 
@@ -742,49 +1039,64 @@
   });
 
   // Envía un archivo; lo escrito en la caja de texto va como pie de foto.
-  async function sendFile(file) {
+  // Con asDocument se envía tal cual, sin que WhatsApp lo recomprima.
+  async function sendFile(file, asDocument) {
     if (!current) return;
     const caption = input.value.trim();
     input.value = '';
-    status.textContent = 'Enviando ' + file.name + '…';
+    notice.textContent = 'Enviando ' + file.name + '…';
     try {
       const params = new URLSearchParams({ chat: current, name: file.name, caption });
+      if (asDocument) params.set('as', 'document');
       await api('/upload?' + params, {
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
       });
-      status.textContent = '';
+      notice.textContent = '';
     } catch (err) {
       input.value = caption; // devuelve el texto para reintentar
-      status.textContent = 'No se pudo enviar: ' + err.message;
+      notice.textContent = 'No se pudo enviar: ' + err.message;
     }
   }
 
   // Envía varios archivos de uno en uno.
-  async function sendFiles(files) {
-    for (const file of files) await sendFile(file);
+  async function sendFiles(files, asDocument) {
+    for (const file of files) await sendFile(file, asDocument);
   }
 
-  // Botón de adjuntar.
-  const fileInput = $('file');
-  fileInput.addEventListener('change', async () => {
-    await sendFiles([...fileInput.files]);
-    fileInput.value = ''; // permite volver a elegir el mismo archivo
+  // Botón de adjuntar: abre un menú con dos opciones.
+  const attachMenu = $('attachMenu');
+  $('attach').addEventListener('click', e => {
+    e.stopPropagation(); // que el clic no cierre el menú recién abierto
+    attachMenu.hidden = !attachMenu.hidden;
   });
+  document.addEventListener('click', () => { attachMenu.hidden = true; });
+
+  // Conecta una opción del menú con su selector de archivos.
+  function wirePicker(buttonId, inputId, asDocument) {
+    const picker = $(inputId);
+    $(buttonId).addEventListener('click', () => picker.click());
+    picker.addEventListener('change', async () => {
+      await sendFiles([...picker.files], asDocument);
+      picker.value = ''; // permite volver a elegir el mismo archivo
+    });
+  }
+  wirePicker('pickMedia', 'fileMedia', false);
+  wirePicker('pickDoc', 'fileDoc', true);
 
   // Arrastrar y soltar archivos sobre la ventana.
   document.addEventListener('dragover', e => e.preventDefault());
   document.addEventListener('drop', e => {
     e.preventDefault();
-    sendFiles([...e.dataTransfer.files]);
+    sendFiles([...e.dataTransfer.files], false);
   });
 
   // Pegar una imagen copiada (Ctrl+V).
   input.addEventListener('paste', e => {
     if (e.clipboardData.files.length > 0) {
       e.preventDefault();
-      sendFiles([...e.clipboardData.files]);
+      sendFiles([...e.clipboardData.files], false);
     }
   });
 </script>

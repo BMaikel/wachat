@@ -4,6 +4,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
+	_ "image/jpeg" // para leer el tamaño de los JPG
+	_ "image/png"  // para leer el tamaño de los PNG
 	"io"
 	"net/http"
 	"os"
@@ -25,10 +28,14 @@ type outFile struct {
 	name    string    // nombre original
 	mime    string    // tipo que indica el navegador
 	caption string    // pie de foto (puede estar vacío)
+	asDoc   bool      // enviar como documento aunque sea una foto o un video
+	width   int       // tamaño en píxeles, si es una imagen
+	height  int
 }
 
 // serveUpload recibe un archivo como cuerpo de la petición y lo envía.
-// El chat, el nombre y el pie de foto llegan como parámetros de la URL.
+// El chat, el nombre, el pie de foto y el modo ("as=document") llegan como
+// parámetros de la URL.
 func (a *app) serveUpload(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	chat, ok := a.chatFromRequest(w, query.Get("chat"))
@@ -63,6 +70,7 @@ func (a *app) serveUpload(w http.ResponseWriter, r *http.Request) {
 		name:    query.Get("name"),
 		mime:    r.Header.Get("Content-Type"),
 		caption: strings.TrimSpace(query.Get("caption")),
+		asDoc:   query.Get("as") == "document",
 	}
 	if err := a.sendFile(r.Context(), file); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -73,7 +81,11 @@ func (a *app) serveUpload(w http.ResponseWriter, r *http.Request) {
 
 // sendFile sube el archivo a WhatsApp, envía el mensaje y lo publica en la página.
 func (a *app) sendFile(ctx context.Context, f outFile) error {
-	kind, mediaType := classify(f.mime)
+	kind, mediaType := classify(f.mime, f.asDoc)
+	if kind == "image" {
+		// El tamaño permite, aquí y en el otro lado, reservar el hueco de la foto.
+		f.width, f.height = imageSize(f.path)
+	}
 
 	// 1. Subir el archivo cifrado a los servidores de WhatsApp.
 	src, err := os.Open(f.path)
@@ -106,6 +118,8 @@ func (a *app) sendFile(ctx context.Context, f outFile) error {
 		FromMe:   true,
 		Kind:     kind,
 		FileName: f.name,
+		Width:    f.width,
+		Height:   f.height,
 		mime:     f.mime,
 		media:    media,
 		sender:   a.ownID().String(),
@@ -113,8 +127,27 @@ func (a *app) sendFile(ctx context.Context, f outFile) error {
 	return nil
 }
 
-// classify decide cómo se envía un archivo según su tipo.
-func classify(mimeType string) (kind string, mediaType whatsmeow.MediaType) {
+// imageSize lee el ancho y el alto de una imagen. Solo mira la cabecera del
+// archivo, sin cargar la imagen en memoria. Devuelve ceros si no puede.
+func imageSize(path string) (width, height int) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer file.Close()
+	config, _, err := image.DecodeConfig(file)
+	if err != nil {
+		return 0, 0
+	}
+	return config.Width, config.Height
+}
+
+// classify decide cómo se envía un archivo según su tipo. Con asDoc se
+// envía siempre como documento, sin que WhatsApp lo recomprima.
+func classify(mimeType string, asDoc bool) (kind string, mediaType whatsmeow.MediaType) {
+	if asDoc {
+		return "document", whatsmeow.MediaDocument
+	}
 	switch mimeType {
 	case "image/jpeg", "image/png":
 		return "image", whatsmeow.MediaImage
@@ -139,6 +172,9 @@ func buildMedia(kind string, f outFile, up whatsmeow.UploadResponse) (*waE2E.Mes
 			URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath),
 			MediaKey: up.MediaKey, FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256,
 			FileLength: size, Mimetype: proto.String(f.mime), Caption: optional(f.caption),
+		}
+		if f.width > 0 && f.height > 0 {
+			m.Width, m.Height = proto.Uint32(uint32(f.width)), proto.Uint32(uint32(f.height))
 		}
 		return &waE2E.Message{ImageMessage: m}, m
 

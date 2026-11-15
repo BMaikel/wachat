@@ -28,6 +28,12 @@ const (
 //go:embed index.html
 var indexHTML []byte
 
+// Fuente de emojis: Noto Color Emoji de Google (licencia SIL OFL 1.1), para
+// que se vean modernos también en Windows 10. Va dentro del .exe.
+//
+//go:embed emoji.woff2
+var emojiFont []byte
+
 // liveEvent es un aviso en vivo para la página.
 type liveEvent struct {
 	name string // "message", "reaction", "read", "status" o "history" (mensajes antiguos)
@@ -91,22 +97,29 @@ func (h *hub) unsubscribe(ch chan liveEvent) {
 func (a *app) serveWeb(listener net.Listener) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveIndex)
-	mux.HandleFunc("GET /events", a.serveEvents)     // avisos en vivo
-	mux.HandleFunc("GET /chats", a.serveChats)       // lista de chats agregados
-	mux.HandleFunc("POST /chats", a.serveAddChat)    // agregar un chat
-	mux.HandleFunc("DELETE /chats", a.serveDelChat)  // quitar un chat
-	mux.HandleFunc("GET /messages", a.serveMessages) // historial de un chat
-	mux.HandleFunc("GET /search", a.serveSearch)     // buscar contactos y grupos
-	mux.HandleFunc("POST /send", a.serveSend)        // enviar texto
-	mux.HandleFunc("POST /react", a.serveReact)      // reaccionar a un mensaje
-	mux.HandleFunc("POST /read", a.serveRead)        // marcar un chat como leído
-	mux.HandleFunc("POST /history", a.serveHistory)  // pedir mensajes antiguos al móvil
-	mux.HandleFunc("POST /upload", a.serveUpload)    // enviar un archivo
-	mux.HandleFunc("GET /media/{id}", a.serveMedia)  // multimedia de un mensaje
-	mux.HandleFunc("GET /avatar", a.serveAvatar)     // foto de perfil de un chat
-	mux.HandleFunc("GET /status", a.serveStatus)     // estado de la conexión
-	mux.HandleFunc("GET /qr.png", a.serveQR)         // código QR para vincular
-	mux.HandleFunc("POST /quit", a.serveQuit)        // cerrar el programa
+	mux.HandleFunc("GET /events", a.serveEvents)             // avisos en vivo
+	mux.HandleFunc("GET /chats", a.serveChats)               // lista de chats agregados
+	mux.HandleFunc("POST /chats", a.serveAddChat)            // agregar un chat
+	mux.HandleFunc("DELETE /chats", a.serveDelChat)          // quitar un chat
+	mux.HandleFunc("GET /messages", a.serveMessages)         // historial de un chat
+	mux.HandleFunc("GET /search", a.serveSearch)             // buscar contactos y grupos
+	mux.HandleFunc("POST /send", a.serveSend)                // enviar texto
+	mux.HandleFunc("POST /react", a.serveReact)              // reaccionar a un mensaje
+	mux.HandleFunc("POST /read", a.serveRead)                // marcar un chat como leído
+	mux.HandleFunc("POST /history", a.serveHistory)          // pedir mensajes antiguos al móvil
+	mux.HandleFunc("POST /upload", a.serveUpload)            // enviar un archivo
+	mux.HandleFunc("GET /media/{id}", a.serveMedia)          // multimedia de un mensaje
+	mux.HandleFunc("GET /avatar", a.serveAvatar)             // foto de perfil de un chat
+	mux.HandleFunc("GET /status", a.serveStatus)             // estado de la conexión
+	mux.HandleFunc("GET /qr.png", a.serveQR)                 // código QR para vincular
+	mux.HandleFunc("POST /quit", a.serveQuit)                // cerrar el programa
+	mux.HandleFunc("POST /gap", a.serveGapDismiss)           // ignorar el aviso de historial incompleto
+	mux.HandleFunc("GET /settings", a.serveSettings)         // preferencias de apariencia
+	mux.HandleFunc("POST /settings", a.serveSaveSettings)    // guardar preferencias
+	mux.HandleFunc("GET /background", a.serveBackground)     // imagen de fondo del chat
+	mux.HandleFunc("POST /background", a.serveSetBackground) // cambiar la imagen de fondo
+	mux.HandleFunc("DELETE /background", a.serveDelBackground)
+	mux.HandleFunc("GET /emoji.woff2", serveEmojiFont) // fuente de emojis
 	return http.Serve(listener, localOnly(mux))
 }
 
@@ -153,6 +166,14 @@ func (a *app) chatFromRequest(w http.ResponseWriter, value string) (types.JID, b
 func serveIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(indexHTML)
+}
+
+// serveEmojiFont entrega la fuente de emojis. El navegador solo la pide
+// cuando aparece algún emoji en pantalla, y la guarda un día en caché.
+func serveEmojiFont(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "font/woff2")
+	w.Header().Set("Cache-Control", "max-age=86400")
+	w.Write(emojiFont)
 }
 
 // serveEvents mantiene abierta la conexión y empuja cada aviso en vivo (SSE).
@@ -328,9 +349,30 @@ func (a *app) serveRead(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// serveHistory recibe {"chat"} y pide al móvil mensajes anteriores de ese chat.
+// serveHistory recibe {"chat", "gap"} y pide al móvil mensajes anteriores de
+// ese chat. Con "gap" a true, rellena el hueco que dejó quitar el chat.
 // Los mensajes llegan después, con un aviso "history" a la página.
 func (a *app) serveHistory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Chat string `json:"chat"`
+		Gap  bool   `json:"gap"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	chat, ok := a.chatFromRequest(w, body.Chat)
+	if !ok {
+		return
+	}
+	if err := a.requestHistory(r.Context(), chat, body.Gap); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveGapDismiss recibe {"chat"} y deja de avisar del historial incompleto.
+func (a *app) serveGapDismiss(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Chat string `json:"chat"`
 	}
@@ -341,8 +383,8 @@ func (a *app) serveHistory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := a.requestHistory(r.Context(), chat); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+	if err := a.history.clearGap(chat.String()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -15,7 +15,7 @@ const (
 	// Contiene tus conversaciones: nunca lo compartas ni lo subas.
 	historyDSN = "file:history.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	// Columnas de un mensaje, en el orden que usan save y scanMsg.
-	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender, unread"
+	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender, unread, width, height"
 )
 
 // history es el almacén de chats y mensajes en disco.
@@ -30,7 +30,8 @@ type chatInfo struct {
 	LastText string `json:"lastText"`
 	LastKind string `json:"lastKind"`
 	LastTS   int64  `json:"lastTs"`
-	Unread   int    `json:"unread"` // mensajes recibidos sin leer
+	Unread   int    `json:"unread"`  // mensajes recibidos sin leer
+	GapFrom  int64  `json:"gapFrom"` // si no es 0: puede faltar historial desde esa fecha
 }
 
 // unreadMsg es un mensaje recibido que aún no se ha marcado como leído.
@@ -91,16 +92,21 @@ func openHistory() (*history, error) {
 // upgradeSchema añade lo que se incorporó después de la primera versión de
 // las tablas, para que una base de datos antigua siga sirviendo.
 func upgradeSchema(db *sql.DB) error {
-	columns := []struct{ name, definition string }{
-		{"quote_author", "TEXT NOT NULL DEFAULT ''"},
-		{"quote_text", "TEXT NOT NULL DEFAULT ''"},
-		{"sender", "TEXT NOT NULL DEFAULT ''"},
-		{"unread", "INTEGER NOT NULL DEFAULT 0"},
+	columns := []struct{ table, name, definition string }{
+		{"messages", "quote_author", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "quote_text", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "sender", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "unread", "INTEGER NOT NULL DEFAULT 0"},
+		{"messages", "width", "INTEGER NOT NULL DEFAULT 0"},
+		{"messages", "height", "INTEGER NOT NULL DEFAULT 0"},
+		// Chats quitados: se recuerda cuándo, para saber qué historial falta.
+		{"chats", "removed", "INTEGER NOT NULL DEFAULT 0"},  // fecha en que se quitó (0 = en la lista)
+		{"chats", "gap_from", "INTEGER NOT NULL DEFAULT 0"}, // puede faltar historial desde esta fecha
 	}
 	for _, column := range columns {
 		var count int
 		err := db.QueryRow(
-			`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, column.name,
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, column.table, column.name,
 		).Scan(&count)
 		if err != nil {
 			return err
@@ -108,7 +114,7 @@ func upgradeSchema(db *sql.DB) error {
 		if count > 0 {
 			continue // ya existe
 		}
-		_, err = db.Exec(`ALTER TABLE messages ADD COLUMN ` + column.name + ` ` + column.definition)
+		_, err = db.Exec(`ALTER TABLE ` + column.table + ` ADD COLUMN ` + column.name + ` ` + column.definition)
 		if err != nil {
 			return err
 		}
@@ -118,15 +124,17 @@ func upgradeSchema(db *sql.DB) error {
 	return err
 }
 
-// chats devuelve los chats agregados, primero el de actividad más reciente.
+// chats devuelve los chats de la lista, primero el de actividad más reciente.
 func (h *history) chats() ([]chatInfo, error) {
 	rows, err := h.db.Query(`
 		SELECT c.jid, c.name, COALESCE(m.text, ''), COALESCE(m.kind, ''), COALESCE(m.ts, 0),
-			(SELECT COUNT(*) FROM messages WHERE chat = c.jid AND unread = 1)
+			(SELECT COUNT(*) FROM messages WHERE chat = c.jid AND unread = 1),
+			c.gap_from
 		FROM chats c
 		LEFT JOIN messages m ON m.rowid = (
 			SELECT rowid FROM messages WHERE chat = c.jid ORDER BY ts DESC, rowid DESC LIMIT 1
 		)
+		WHERE c.removed = 0
 		ORDER BY COALESCE(m.ts, c.added) DESC
 	`)
 	if err != nil {
@@ -137,7 +145,8 @@ func (h *history) chats() ([]chatInfo, error) {
 	chats := []chatInfo{}
 	for rows.Next() {
 		var c chatInfo
-		if err := rows.Scan(&c.JID, &c.Name, &c.LastText, &c.LastKind, &c.LastTS, &c.Unread); err != nil {
+		err := rows.Scan(&c.JID, &c.Name, &c.LastText, &c.LastKind, &c.LastTS, &c.Unread, &c.GapFrom)
+		if err != nil {
 			return nil, err
 		}
 		chats = append(chats, c)
@@ -145,20 +154,53 @@ func (h *history) chats() ([]chatInfo, error) {
 	return chats, rows.Err()
 }
 
-// addChat agrega un chat, o actualiza su nombre si ya estaba.
+// addChat pone un chat en la lista, o actualiza su nombre si ya estaba.
+// Si el chat se había quitado y tiene mensajes guardados, anota desde cuándo
+// puede faltar historial: lo que llegó mientras no estaba en la lista.
 func (h *history) addChat(jid, name string) error {
 	_, err := h.db.Exec(
 		`INSERT INTO chats (jid, name, added) VALUES (?, ?, ?)
-		 ON CONFLICT (jid) DO UPDATE SET name = excluded.name`,
+		 ON CONFLICT (jid) DO UPDATE SET
+			name = excluded.name,
+			gap_from = CASE
+				WHEN chats.removed > 0 AND chats.gap_from = 0
+					AND EXISTS (SELECT 1 FROM messages WHERE chat = chats.jid)
+				THEN chats.removed
+				ELSE chats.gap_from
+			END,
+			removed = 0`,
 		jid, name, time.Now().Unix(),
 	)
 	return err
 }
 
-// removeChat quita un chat de la lista sin borrar sus mensajes.
+// removeChat quita un chat de la lista sin borrar sus mensajes, y anota
+// la fecha para poder avisar del hueco si se vuelve a agregar.
 func (h *history) removeChat(jid string) error {
-	_, err := h.db.Exec(`DELETE FROM chats WHERE jid = ?`, jid)
+	_, err := h.db.Exec(`UPDATE chats SET removed = ? WHERE jid = ?`, time.Now().Unix(), jid)
 	return err
+}
+
+// gapFrom devuelve desde qué fecha puede faltar historial en un chat (0 = no falta).
+func (h *history) gapFrom(chat string) int64 {
+	var ts int64
+	h.db.QueryRow(`SELECT gap_from FROM chats WHERE jid = ?`, chat).Scan(&ts)
+	return ts
+}
+
+// clearGap da por resuelto (o ignorado) el hueco de historial de un chat.
+func (h *history) clearGap(chat string) error {
+	_, err := h.db.Exec(`UPDATE chats SET gap_from = 0 WHERE jid = ?`, chat)
+	return err
+}
+
+// firstAfter devuelve el mensaje más antiguo de un chat posterior a una fecha.
+func (h *history) firstAfter(chat string, ts int64) (chatMsg, bool) {
+	row := h.db.QueryRow(
+		`SELECT `+msgColumns+` FROM messages WHERE chat = ? AND ts > ? ORDER BY ts ASC, rowid ASC LIMIT 1`,
+		chat, ts)
+	m, err := scanMsg(row)
+	return m, err == nil
 }
 
 // save guarda un mensaje. Devuelve false si ya estaba guardado.
@@ -168,9 +210,9 @@ func (h *history) save(m chatMsg) (bool, error) {
 		return false, err
 	}
 	res, err := h.db.Exec(
-		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Chat, m.ID, m.TS, m.Author, m.Text, m.FromMe, m.Kind, m.FileName, m.Thumb, m.mime, media,
-		m.QuoteAuthor, m.QuoteText, m.sender, m.unread,
+		m.QuoteAuthor, m.QuoteText, m.sender, m.unread, m.Width, m.Height,
 	)
 	if err != nil {
 		return false, err
@@ -314,7 +356,7 @@ func scanMsg(row interface{ Scan(...any) error }) (chatMsg, error) {
 	var m chatMsg
 	var media []byte
 	err := row.Scan(&m.Chat, &m.ID, &m.TS, &m.Author, &m.Text, &m.FromMe,
-		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender, &m.unread)
+		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender, &m.unread, &m.Width, &m.Height)
 	if err != nil {
 		return chatMsg{}, err
 	}

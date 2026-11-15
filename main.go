@@ -49,6 +49,11 @@ type app struct {
 	trackedMu sync.RWMutex
 	tracked   map[types.JID]bool // chats agregados: los únicos que se guardan
 
+	gapMu      sync.Mutex
+	gapPending map[string]bool // chats con una petición de relleno de hueco en curso
+
+	settingsMu sync.Mutex // protege settings.json y la imagen de fondo
+
 	quit     chan struct{} // se cierra cuando la página pide salir
 	quitOnce sync.Once
 }
@@ -112,6 +117,8 @@ func run() error {
 		history: hist,
 		tracked: make(map[types.JID]bool),
 		quit:    make(chan struct{}),
+
+		gapPending: make(map[string]bool),
 	}
 	if err := a.loadTracked(); err != nil {
 		return fmt.Errorf("leer chats: %w", err)
