@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-
+	"sync"
 	"github.com/mdp/qrterminal/v3"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
