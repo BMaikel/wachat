@@ -15,7 +15,7 @@ const (
 	// Contiene tus conversaciones: nunca lo compartas ni lo subas.
 	historyDSN = "file:history.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	// Columnas de un mensaje, en el orden que usan save y scanMsg.
-	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media"
+	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender"
 )
 
 // history es el almacén de chats y mensajes en disco.
@@ -62,12 +62,46 @@ func openHistory() (*history, error) {
 			name  TEXT    NOT NULL,    -- nombre que se muestra
 			added INTEGER NOT NULL     -- cuándo se agregó, en segundos Unix
 		);
+
+		CREATE TABLE IF NOT EXISTS reactions (
+			chat   TEXT NOT NULL, -- identificador del chat
+			msg_id TEXT NOT NULL, -- mensaje al que se reacciona
+			sender TEXT NOT NULL, -- quién reacciona
+			emoji  TEXT NOT NULL,
+			PRIMARY KEY (chat, msg_id, sender)
+		);
 	`)
+	if err == nil {
+		// Columnas añadidas después de la primera versión de la tabla.
+		err = ensureColumns(db, "messages", "quote_author", "quote_text", "sender")
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &history{db: db}, nil
+}
+
+// ensureColumns añade a una tabla las columnas de texto que aún no tenga.
+// Así una base de datos creada por una versión anterior sigue sirviendo.
+func ensureColumns(db *sql.DB, table string, columns ...string) error {
+	for _, column := range columns {
+		var count int
+		err := db.QueryRow(
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column,
+		).Scan(&count)
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			continue // ya existe
+		}
+		_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // chats devuelve los chats agregados, primero el de actividad más reciente.
@@ -119,8 +153,9 @@ func (h *history) save(m chatMsg) (bool, error) {
 		return false, err
 	}
 	res, err := h.db.Exec(
-		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Chat, m.ID, m.TS, m.Author, m.Text, m.FromMe, m.Kind, m.FileName, m.Thumb, m.mime, media,
+		m.QuoteAuthor, m.QuoteText, m.sender,
 	)
 	if err != nil {
 		return false, err
@@ -148,8 +183,75 @@ func (h *history) recent(chat string, limit int) ([]chatMsg, error) {
 		}
 		msgs = append(msgs, m)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	slices.Reverse(msgs) // la consulta los trae del más nuevo al más antiguo
-	return msgs, rows.Err()
+
+	// Añade a cada mensaje sus reacciones.
+	reactions, err := h.chatReactions(chat)
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		msgs[i].Reactions = reactions[msgs[i].ID]
+	}
+	return msgs, nil
+}
+
+// setReaction guarda la reacción de alguien a un mensaje. Un emoji vacío
+// significa que la quitó. Cada persona tiene como mucho una por mensaje.
+func (h *history) setReaction(chat, msgID, sender, emoji string) error {
+	if emoji == "" {
+		_, err := h.db.Exec(
+			`DELETE FROM reactions WHERE chat = ? AND msg_id = ? AND sender = ?`, chat, msgID, sender)
+		return err
+	}
+	_, err := h.db.Exec(
+		`INSERT INTO reactions (chat, msg_id, sender, emoji) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (chat, msg_id, sender) DO UPDATE SET emoji = excluded.emoji`,
+		chat, msgID, sender, emoji,
+	)
+	return err
+}
+
+// reactions devuelve los emojis con los que se reaccionó a un mensaje.
+func (h *history) reactions(chat, msgID string) ([]string, error) {
+	rows, err := h.db.Query(
+		`SELECT emoji FROM reactions WHERE chat = ? AND msg_id = ? ORDER BY rowid`, chat, msgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	emojis := []string{}
+	for rows.Next() {
+		var emoji string
+		if err := rows.Scan(&emoji); err != nil {
+			return nil, err
+		}
+		emojis = append(emojis, emoji)
+	}
+	return emojis, rows.Err()
+}
+
+// chatReactions devuelve las reacciones de un chat agrupadas por mensaje.
+func (h *history) chatReactions(chat string) (map[string][]string, error) {
+	rows, err := h.db.Query(`SELECT msg_id, emoji FROM reactions WHERE chat = ? ORDER BY rowid`, chat)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	byMsg := make(map[string][]string)
+	for rows.Next() {
+		var msgID, emoji string
+		if err := rows.Scan(&msgID, &emoji); err != nil {
+			return nil, err
+		}
+		byMsg[msgID] = append(byMsg[msgID], emoji)
+	}
+	return byMsg, rows.Err()
 }
 
 // find busca un mensaje por su ID dentro de un chat.
@@ -164,7 +266,7 @@ func scanMsg(row interface{ Scan(...any) error }) (chatMsg, error) {
 	var m chatMsg
 	var media []byte
 	err := row.Scan(&m.Chat, &m.ID, &m.TS, &m.Author, &m.Text, &m.FromMe,
-		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media)
+		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender)
 	if err != nil {
 		return chatMsg{}, err
 	}

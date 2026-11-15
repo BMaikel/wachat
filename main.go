@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -21,8 +22,13 @@ import (
 	_ "modernc.org/sqlite" // driver SQLite en Go puro (se registra como "sqlite")
 )
 
-// Archivo de sesión. Da acceso a tu WhatsApp: nunca lo compartas ni lo subas.
-const sessionDSN = "file:session.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+const (
+	// Archivo de sesión. Da acceso a tu WhatsApp: nunca lo compartas ni lo subas.
+	sessionDSN = "file:session.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// Nombre con el que se guardan tus propias reacciones, las envíes desde
+	// aquí o desde el móvil, para que cuenten como una sola persona.
+	reactionFromMe = "me"
+)
 
 // app agrupa lo que necesitan los manejadores de eventos y el servidor web.
 type app struct {
@@ -143,9 +149,80 @@ func (a *app) handleMessage(e *events.Message) {
 	if !ok {
 		return // chat no agregado: se ignora sin guardar nada
 	}
+	if reaction := e.Message.GetReactionMessage(); reaction != nil {
+		a.handleReaction(chat.String(), e, reaction)
+		return
+	}
 	if msg, ok := newChatMsg(e, chat.String()); ok {
+		msg.QuoteAuthor = a.displayName(msg.quoteFrom)
 		a.addMessage(msg)
 	}
+}
+
+// handleReaction guarda una reacción recibida (o su retirada).
+func (a *app) handleReaction(chat string, e *events.Message, reaction *waE2E.ReactionMessage) {
+	sender := e.Info.Sender.ToNonAD().String()
+	if e.Info.IsFromMe {
+		sender = reactionFromMe
+	}
+	a.saveReaction(chat, reaction.GetKey().GetID(), sender, reaction.GetText())
+}
+
+// saveReaction guarda una reacción y avisa a la página con la lista
+// actualizada de reacciones de ese mensaje.
+func (a *app) saveReaction(chat, msgID, sender, emoji string) {
+	if err := a.history.setReaction(chat, msgID, sender, emoji); err != nil {
+		fmt.Println("Error guardando reacción:", err)
+		return
+	}
+	emojis, err := a.history.reactions(chat, msgID)
+	if err != nil {
+		fmt.Println("Error leyendo reacciones:", err)
+		return
+	}
+	a.hub.publish("reaction", reactionUpdate{Chat: chat, ID: msgID, Reactions: emojis})
+}
+
+// ownID devuelve tu propio identificador de WhatsApp.
+func (a *app) ownID() types.JID {
+	return a.client.Store.GetJID().ToNonAD()
+}
+
+// senderOf devuelve quién escribió un mensaje guardado. WhatsApp lo exige
+// para responder o reaccionar a ese mensaje.
+func (a *app) senderOf(chat types.JID, m chatMsg) (types.JID, error) {
+	switch {
+	case m.sender != "":
+		return types.ParseJID(m.sender)
+	case m.FromMe:
+		return a.ownID(), nil
+	case chat.Server != types.GroupServer:
+		return chat, nil // en un chat individual, el otro autor es el contacto
+	}
+	// Mensajes de grupo guardados antes de que se registrara el autor.
+	return types.JID{}, errors.New("este mensaje de grupo es anterior a esta versión y no guarda su autor")
+}
+
+// displayName devuelve un nombre para mostrar a partir de un identificador:
+// "Tú" si eres tú, el nombre del contacto si se conoce o, si no, su número.
+func (a *app) displayName(id string) string {
+	jid, err := types.ParseJID(id)
+	if err != nil || jid.User == "" {
+		return ""
+	}
+	jid = jid.ToNonAD()
+	if jid.User == a.client.Store.GetJID().User || jid.User == a.client.Store.GetLID().User {
+		return "Tú"
+	}
+	if info, err := a.client.Store.Contacts.GetContact(context.Background(), jid); err == nil {
+		if name := contactName(info); name != "" {
+			return name
+		}
+	}
+	if phone := a.preferPhone(jid); phone.Server == types.DefaultUserServer {
+		return "+" + phone.User
+	}
+	return ""
 }
 
 // addMessage guarda un mensaje en el historial y lo muestra en la página.
@@ -156,24 +233,69 @@ func (a *app) addMessage(m chatMsg) {
 	} else if !isNew {
 		return // WhatsApp lo reenvió: ya estaba guardado y mostrado
 	}
-	a.hub.publish(m)
+	a.hub.publish("message", m)
 }
 
-// sendText envía un texto a un chat y lo publica en la página,
-// porque WhatsApp no devuelve a este dispositivo sus propios envíos.
-func (a *app) sendText(ctx context.Context, chat types.JID, text string) error {
-	resp, err := a.client.SendMessage(ctx, chat, &waE2E.Message{
-		Conversation: proto.String(text),
-	})
+// sendText envía un texto a un chat y lo publica en la página, porque
+// WhatsApp no devuelve a este dispositivo sus propios envíos.
+// Si replyTo no está vacío, el texto se envía como respuesta a ese mensaje.
+func (a *app) sendText(ctx context.Context, chat types.JID, text, replyTo string) error {
+	out := chatMsg{
+		Chat:   chat.String(),
+		Text:   text,
+		FromMe: true,
+		sender: a.ownID().String(),
+	}
+	msg := &waE2E.Message{Conversation: proto.String(text)}
+
+	if replyTo != "" {
+		quoted, ok := a.history.find(chat.String(), replyTo)
+		if !ok {
+			return errors.New("no se encontró el mensaje al que respondes")
+		}
+		author, err := a.senderOf(chat, quoted)
+		if err != nil {
+			return err
+		}
+		// Una respuesta lleva el ID del mensaje citado, su autor y un resumen
+		// que el otro lado muestra en el recuadro de la cita.
+		summary := quoted.summary()
+		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(text),
+			ContextInfo: &waE2E.ContextInfo{
+				StanzaID:      proto.String(quoted.ID),
+				Participant:   proto.String(author.String()),
+				QuotedMessage: &waE2E.Message{Conversation: proto.String(summary)},
+			},
+		}}
+		out.QuoteText = summary
+		out.QuoteAuthor = a.displayName(author.String())
+	}
+
+	resp, err := a.client.SendMessage(ctx, chat, msg)
 	if err != nil {
 		return fmt.Errorf("enviar mensaje: %w", err)
 	}
-	a.addMessage(chatMsg{
-		Chat:   chat.String(),
-		ID:     resp.ID,
-		TS:     resp.Timestamp.Unix(),
-		Text:   text,
-		FromMe: true,
-	})
+	out.ID, out.TS = resp.ID, resp.Timestamp.Unix()
+	a.addMessage(out)
+	return nil
+}
+
+// sendReaction reacciona a un mensaje con un emoji. Un emoji vacío quita
+// tu reacción.
+func (a *app) sendReaction(ctx context.Context, chat types.JID, msgID, emoji string) error {
+	target, ok := a.history.find(chat.String(), msgID)
+	if !ok {
+		return errors.New("no se encontró el mensaje")
+	}
+	author, err := a.senderOf(chat, target)
+	if err != nil {
+		return err
+	}
+	reaction := a.client.BuildReaction(chat, author, msgID, emoji)
+	if _, err := a.client.SendMessage(ctx, chat, reaction); err != nil {
+		return fmt.Errorf("enviar reacción: %w", err)
+	}
+	a.saveReaction(chat.String(), msgID, reactionFromMe, emoji)
 	return nil
 }

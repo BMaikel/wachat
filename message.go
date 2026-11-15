@@ -22,70 +22,138 @@ type chatMsg struct {
 	FileName string `json:"fileName,omitempty"` // solo documentos
 	Thumb    string `json:"thumb,omitempty"`    // miniatura JPEG en base64 (videos)
 
-	mime  string                        // tipo declarado por quien envía
-	media whatsmeow.DownloadableMessage // referencia para descargar bajo demanda
+	QuoteAuthor string   `json:"quoteAuthor,omitempty"` // autor del mensaje citado
+	QuoteText   string   `json:"quoteText,omitempty"`   // resumen del mensaje citado
+	Reactions   []string `json:"reactions,omitempty"`   // emojis con los que reaccionaron
+
+	mime      string                        // tipo declarado por quien envía
+	media     whatsmeow.DownloadableMessage // referencia para descargar bajo demanda
+	quoteFrom string                        // identificador de quien escribió el mensaje citado
+	sender    string                        // identificador de quien escribió este mensaje
+}
+
+// Nombres de cada tipo de mensaje, para resumir un mensaje citado sin texto.
+var kindNames = map[string]string{
+	"image": "Foto", "video": "Video", "gif": "GIF",
+	"audio": "Audio", "sticker": "Sticker", "document": "Documento",
 }
 
 // newChatMsg convierte un mensaje recibido en el chat indicado. Devuelve false
-// si no hay nada que mostrar (reacciones, avisos internos del protocolo, etc.).
+// si no hay nada que mostrar (avisos internos del protocolo, etc.).
 func newChatMsg(e *events.Message, chat string) (chatMsg, bool) {
-	m := e.Message
 	out := chatMsg{
 		Chat:   chat,
 		ID:     e.Info.ID,
 		TS:     e.Info.Timestamp.Unix(),
 		FromMe: e.Info.IsFromMe,
+		sender: e.Info.Sender.ToNonAD().String(),
 	}
 	if e.Info.IsGroup && !e.Info.IsFromMe {
 		out.Author = e.Info.PushName
 	}
+	if !out.setContent(e.Message, e.IsLottieSticker) {
+		return chatMsg{}, false
+	}
+	out.setQuote(e.Message)
+	return out, true
+}
 
+// setContent rellena el texto y la multimedia a partir del mensaje de WhatsApp.
+// Devuelve false si el mensaje no tiene contenido que mostrar.
+func (c *chatMsg) setContent(m *waE2E.Message, lottie bool) bool {
 	switch {
 	case m.GetConversation() != "":
-		out.Text = m.GetConversation()
+		c.Text = m.GetConversation()
 
 	case m.GetExtendedTextMessage() != nil: // texto con formato, links o citas
-		out.Text = m.GetExtendedTextMessage().GetText()
+		c.Text = m.GetExtendedTextMessage().GetText()
 
 	case m.GetImageMessage() != nil:
 		img := m.GetImageMessage()
-		out.Kind, out.Text = "image", img.GetCaption()
-		out.mime, out.media = img.GetMimetype(), img
+		c.Kind, c.Text = "image", img.GetCaption()
+		c.mime, c.media = img.GetMimetype(), img
 
 	case m.GetVideoMessage() != nil:
-		out.setVideo(m.GetVideoMessage())
+		c.setVideo(m.GetVideoMessage())
 
 	case m.GetPtvMessage() != nil: // videomensaje circular
-		out.setVideo(m.GetPtvMessage())
+		c.setVideo(m.GetPtvMessage())
 
 	case m.GetAudioMessage() != nil: // audios y notas de voz
 		audio := m.GetAudioMessage()
-		out.Kind = "audio"
-		out.mime, out.media = audio.GetMimetype(), audio
+		c.Kind = "audio"
+		c.mime, c.media = audio.GetMimetype(), audio
 
 	case m.GetStickerMessage() != nil:
 		sticker := m.GetStickerMessage()
-		if e.IsLottieSticker || sticker.GetIsLottie() {
+		if lottie || sticker.GetIsLottie() {
 			// Formato de animación propio de Meta que el navegador no entiende.
-			out.Text = "[sticker animado no compatible]"
+			c.Text = "[sticker animado no compatible]"
 			break
 		}
-		out.Kind = "sticker"
-		out.mime, out.media = sticker.GetMimetype(), sticker
+		c.Kind = "sticker"
+		c.mime, c.media = sticker.GetMimetype(), sticker
 
 	case m.GetDocumentMessage() != nil:
 		doc := m.GetDocumentMessage()
-		out.Kind, out.Text = "document", doc.GetCaption()
-		out.FileName = doc.GetFileName()
-		out.mime, out.media = doc.GetMimetype(), doc
+		c.Kind, c.Text = "document", doc.GetCaption()
+		c.FileName = doc.GetFileName()
+		c.mime, c.media = doc.GetMimetype(), doc
 
 	case m.GetLocationMessage() != nil, m.GetContactMessage() != nil:
-		out.Text = "[tipo de mensaje aún no compatible]"
+		c.Text = "[tipo de mensaje aún no compatible]"
 
 	default:
-		return chatMsg{}, false
+		return false
 	}
-	return out, true
+	return true
+}
+
+// setQuote rellena el resumen del mensaje citado, si este mensaje responde a otro.
+func (c *chatMsg) setQuote(m *waE2E.Message) {
+	ctx := contextOf(m)
+	quoted := ctx.GetQuotedMessage()
+	if quoted == nil {
+		return
+	}
+	// Se reutiliza setContent para saber qué texto o tipo tenía el citado.
+	var q chatMsg
+	q.setContent(quoted, false)
+	c.QuoteText = q.summary()
+	c.quoteFrom = ctx.GetParticipant()
+}
+
+// summary resume un mensaje en una línea: su texto o, si no tiene, su tipo.
+func (c *chatMsg) summary() string {
+	if c.Text != "" {
+		return c.Text
+	}
+	if name := kindNames[c.Kind]; name != "" {
+		return name
+	}
+	return "Mensaje"
+}
+
+// contextOf devuelve los datos de contexto (cita) de un mensaje, que WhatsApp
+// guarda dentro de la parte concreta según el tipo de mensaje.
+func contextOf(m *waE2E.Message) *waE2E.ContextInfo {
+	switch {
+	case m.GetExtendedTextMessage() != nil:
+		return m.GetExtendedTextMessage().GetContextInfo()
+	case m.GetImageMessage() != nil:
+		return m.GetImageMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		return m.GetVideoMessage().GetContextInfo()
+	case m.GetPtvMessage() != nil:
+		return m.GetPtvMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil:
+		return m.GetAudioMessage().GetContextInfo()
+	case m.GetStickerMessage() != nil:
+		return m.GetStickerMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		return m.GetDocumentMessage().GetContextInfo()
+	}
+	return nil
 }
 
 // setVideo rellena los datos de un video. Los GIF llegan como video marcado.

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -19,47 +20,61 @@ import (
 const (
 	listenAddr  = "127.0.0.1:8765" // solo accesible desde este PC
 	pageHistory = 200              // mensajes que se cargan al abrir un chat
+	maxHistory  = 5000             // tope al pedir mensajes anteriores
 	mediaDir    = "media"          // carpeta donde se guarda la multimedia descargada
 )
 
 //go:embed index.html
 var indexHTML []byte
 
-// hub reparte los mensajes nuevos a las pestañas abiertas.
+// liveEvent es un aviso en vivo para la página.
+type liveEvent struct {
+	name string // "message" (mensaje nuevo) o "reaction" (cambio de reacciones)
+	data any    // contenido, se envía como JSON
+}
+
+// reactionUpdate avisa de las reacciones actuales de un mensaje.
+type reactionUpdate struct {
+	Chat      string   `json:"chat"`
+	ID        string   `json:"id"`
+	Reactions []string `json:"reactions"`
+}
+
+// hub reparte los avisos en vivo a las pestañas abiertas.
 // No guarda nada: el historial vive en disco.
 type hub struct {
 	mu   sync.Mutex
-	subs map[chan chatMsg]struct{}
+	subs map[chan liveEvent]struct{}
 }
 
 func newHub() *hub {
-	return &hub{subs: make(map[chan chatMsg]struct{})}
+	return &hub{subs: make(map[chan liveEvent]struct{})}
 }
 
-// publish envía un mensaje a todas las pestañas conectadas.
-func (h *hub) publish(m chatMsg) {
+// publish envía un aviso a todas las pestañas conectadas.
+func (h *hub) publish(name string, data any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	for ch := range h.subs {
 		select {
-		case ch <- m:
+		case ch <- liveEvent{name, data}:
 		default: // pestaña atascada: se salta para no bloquear a las demás
 		}
 	}
 }
 
-// subscribe devuelve un canal por el que llegan los mensajes nuevos.
-func (h *hub) subscribe() chan chatMsg {
+// subscribe devuelve un canal por el que llegan los avisos.
+func (h *hub) subscribe() chan liveEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	ch := make(chan chatMsg, 32)
+	ch := make(chan liveEvent, 32)
 	h.subs[ch] = struct{}{}
 	return ch
 }
 
-func (h *hub) unsubscribe(ch chan chatMsg) {
+func (h *hub) unsubscribe(ch chan liveEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.subs, ch)
@@ -69,13 +84,14 @@ func (h *hub) unsubscribe(ch chan chatMsg) {
 func (a *app) serveWeb() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveIndex)
-	mux.HandleFunc("GET /events", a.serveEvents)     // mensajes nuevos en vivo
+	mux.HandleFunc("GET /events", a.serveEvents)     // avisos en vivo
 	mux.HandleFunc("GET /chats", a.serveChats)       // lista de chats agregados
 	mux.HandleFunc("POST /chats", a.serveAddChat)    // agregar un chat
 	mux.HandleFunc("DELETE /chats", a.serveDelChat)  // quitar un chat
 	mux.HandleFunc("GET /messages", a.serveMessages) // historial de un chat
 	mux.HandleFunc("GET /search", a.serveSearch)     // buscar contactos y grupos
 	mux.HandleFunc("POST /send", a.serveSend)        // enviar texto
+	mux.HandleFunc("POST /react", a.serveReact)      // reaccionar a un mensaje
 	mux.HandleFunc("POST /upload", a.serveUpload)    // enviar un archivo
 	mux.HandleFunc("GET /media/{id}", a.serveMedia)  // multimedia de un mensaje
 	return http.ListenAndServe(listenAddr, localOnly(mux))
@@ -126,7 +142,7 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 	w.Write(indexHTML)
 }
 
-// serveEvents mantiene abierta la conexión y empuja cada mensaje nuevo (SSE).
+// serveEvents mantiene abierta la conexión y empuja cada aviso en vivo (SSE).
 func (a *app) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -144,9 +160,9 @@ func (a *app) serveEvents(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
-		case m := <-ch:
-			data, _ := json.Marshal(m)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+		case ev := <-ch:
+			data, _ := json.Marshal(ev.data)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, data)
 			flusher.Flush()
 		case <-r.Context().Done():
 			return // la pestaña se cerró
@@ -205,12 +221,19 @@ func (a *app) serveDelChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveMessages devuelve los últimos mensajes guardados de un chat.
+// La página puede pedir más con el parámetro "limit".
 func (a *app) serveMessages(w http.ResponseWriter, r *http.Request) {
 	chat, ok := a.chatFromRequest(w, r.URL.Query().Get("chat"))
 	if !ok {
 		return
 	}
-	msgs, err := a.history.recent(chat.String(), pageHistory)
+	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || limit < 1 {
+		limit = pageHistory
+	}
+	limit = min(limit, maxHistory)
+
+	msgs, err := a.history.recent(chat.String(), limit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -223,11 +246,13 @@ func (a *app) serveSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, a.search(r.Context(), r.URL.Query().Get("q")))
 }
 
-// serveSend recibe {"chat": "...", "text": "..."} y lo envía por WhatsApp.
+// serveSend recibe {"chat", "text", "replyTo"} y lo envía por WhatsApp.
+// "replyTo" es opcional: el ID del mensaje al que se responde.
 func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Chat string `json:"chat"`
-		Text string `json:"text"`
+		Chat    string `json:"chat"`
+		Text    string `json:"text"`
+		ReplyTo string `json:"replyTo"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -241,7 +266,29 @@ func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mensaje vacío", http.StatusBadRequest)
 		return
 	}
-	if err := a.sendText(r.Context(), chat, text); err != nil {
+	if err := a.sendText(r.Context(), chat, text, body.ReplyTo); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveReact recibe {"chat", "id", "emoji"} y reacciona a ese mensaje.
+// Un emoji vacío quita tu reacción.
+func (a *app) serveReact(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Chat  string `json:"chat"`
+		ID    string `json:"id"`
+		Emoji string `json:"emoji"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	chat, ok := a.chatFromRequest(w, body.Chat)
+	if !ok {
+		return
+	}
+	if err := a.sendReaction(r.Context(), chat, body.ID, body.Emoji); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

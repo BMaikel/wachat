@@ -108,6 +108,7 @@ func (a *app) sendFile(ctx context.Context, f outFile) error {
 		FileName: f.name,
 		mime:     f.mime,
 		media:    media,
+		sender:   a.ownID().String(),
 	})
 	return nil
 }

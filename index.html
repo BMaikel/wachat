@@ -63,6 +63,33 @@
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .msg.me { background: #1f5c56; align-self: flex-end; }
+  .msg { position: relative; }
+
+  /* Botones que aparecen al pasar el ratón por un mensaje */
+  .actions {
+    position: absolute; top: -14px; right: 6px; display: none; gap: 2px;
+    padding: 2px; border-radius: 8px; background: #2b313b; white-space: nowrap;
+  }
+  .msg:hover .actions { display: flex; }
+  .actions button {
+    padding: 2px 5px; border: 0; border-radius: 6px;
+    background: none; color: inherit; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .actions button:hover { background: #3a414d; }
+  .actions .emoji { display: none; }
+  .actions.open .emoji { display: inline; }
+  #older {
+    align-self: center; padding: 4px 12px; border: 1px solid #3a414d; border-radius: 8px;
+    background: none; color: #9aa3ad; font: inherit; font-size: 12px; cursor: pointer;
+  }
+
+  /* Barra "respondiendo a" sobre la caja de escritura */
+  #reply {
+    display: flex; align-items: center; gap: 10px; padding: 6px 12px;
+    background: #1c2027; border-left: 3px solid #7cc4ff; font-size: 13px;
+  }
+  #replyText { flex: 1; color: #c3c9d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #replyCancel { border: 0; background: none; color: #9aa3ad; font: inherit; cursor: pointer; }
   .msg.sticker-msg { background: none; padding: 0; }
   .author { font-size: 12px; font-weight: 600; color: #7cc4ff; }
   .time { font-size: 11px; color: #9aa3ad; margin-left: 10px; float: right; margin-top: 5px; }
@@ -70,6 +97,17 @@
     align-self: center; margin: 8px 0; padding: 3px 10px; border-radius: 8px;
     background: #1c2027; color: #9aa3ad; font-size: 12px;
   }
+  .quote {
+    margin-bottom: 4px; padding: 4px 8px; border-left: 3px solid #7cc4ff; border-radius: 6px;
+    background: rgba(0, 0, 0, 0.2); font-size: 13px;
+  }
+  .quote-author { font-weight: 600; color: #7cc4ff; }
+  .quote-text { color: #c3c9d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .reactions {
+    clear: both; width: fit-content; margin-top: 4px; padding: 1px 7px; border-radius: 10px;
+    background: #14171c; font-size: 13px;
+  }
+  .reactions:empty { display: none; }
   .media { display: block; max-width: 100%; border-radius: 8px; margin-bottom: 4px; }
   img.image { max-height: 320px; cursor: pointer; }
   video.media { width: 300px; max-height: 320px; }
@@ -104,6 +142,10 @@
       <button id="remove" title="Quitar este chat de la lista">Quitar</button>
     </div>
     <div id="messages" hidden></div>
+    <div id="reply" hidden>
+      <div id="replyText"></div>
+      <button id="replyCancel" title="Cancelar respuesta">✕</button>
+    </div>
     <form id="form" hidden>
       <label id="attach" title="Adjuntar archivo">📎<input type="file" id="file" multiple hidden></label>
       <textarea id="input" placeholder="Escribe un mensaje"></textarea>
@@ -122,8 +164,14 @@
   let chats = [];        // chats agregados, tal como los devuelve /chats
   let current = null;    // identificador del chat abierto
   const unread = {};     // mensajes sin leer por chat (solo mientras la página está abierta)
-  const seen = new Set(); // IDs ya dibujados en el chat abierto
+  const shown = new Map(); // mensajes dibujados en el chat abierto: ID -> elemento
   let lastDay = '';      // día del último mensaje dibujado
+  let replyTo = null;    // ID del mensaje al que se está respondiendo
+  const PAGE = 200;      // mensajes que se cargan de cada vez
+  let limit = PAGE;      // cuántos mensajes del chat abierto se han pedido
+
+  // Emojis que se ofrecen para reaccionar.
+  const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
   // Etiquetas para la vista previa de mensajes sin texto.
   const KIND_LABEL = {
@@ -261,16 +309,89 @@
     header.hidden = box.hidden = form.hidden = false;
     title.textContent = chat ? chat.name : jid;
     status.textContent = '';
-    box.replaceChildren();
-    seen.clear();
-    lastDay = '';
+    limit = PAGE;
+    setReply(null);
     renderChats();
 
-    const msgs = await (await api('/messages?chat=' + encodeURIComponent(jid))).json();
-    if (current !== jid) return; // se abrió otro chat mientras cargaba
-    msgs.forEach(addMessage);
+    await loadMessages();
     box.scrollTop = box.scrollHeight;
     input.focus();
+  }
+
+  // Pide al programa los últimos mensajes del chat abierto y los dibuja.
+  async function loadMessages() {
+    const jid = current;
+    const params = new URLSearchParams({ chat: jid, limit });
+    const msgs = await (await api('/messages?' + params)).json();
+    if (current !== jid) return; // se abrió otro chat mientras cargaba
+
+    box.replaceChildren();
+    shown.clear();
+    lastDay = '';
+
+    // Si llegaron tantos como se pidieron, puede haber más antiguos.
+    if (msgs.length === limit) {
+      const older = document.createElement('button');
+      older.id = 'older';
+      older.textContent = 'Cargar mensajes anteriores';
+      older.onclick = loadOlder;
+      box.append(older);
+    }
+    msgs.forEach(addMessage);
+  }
+
+  // Carga una tanda más de mensajes antiguos sin mover lo que estás leyendo.
+  async function loadOlder() {
+    const before = box.scrollHeight;
+    limit += PAGE;
+    await loadMessages();
+    box.scrollTop = box.scrollHeight - before;
+  }
+
+  // Activa o cancela la respuesta a un mensaje (null la cancela).
+  function setReply(m) {
+    replyTo = m ? m.id : null;
+    $('reply').hidden = !m;
+    if (!m) return;
+    const author = m.fromMe ? 'Tú' : (m.author || title.textContent);
+    $('replyText').textContent = author + ': ' + (m.text || KIND_LABEL[m.kind] || 'Mensaje');
+    input.focus();
+  }
+
+  $('replyCancel').addEventListener('click', () => setReply(null));
+
+  // Envía tu reacción a un mensaje (emoji vacío la quita).
+  async function react(m, emoji) {
+    try {
+      await postJSON('/react', { chat: m.chat, id: m.id, emoji });
+    } catch (err) {
+      status.textContent = 'No se pudo reaccionar: ' + err.message;
+    }
+  }
+
+  // Crea los botones de un mensaje: responder y reaccionar.
+  function actionButtons(m) {
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+
+    const button = (label, tip, onClick, className) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.title = tip;
+      b.onclick = onClick;
+      if (className) b.className = className;
+      actions.append(b);
+    };
+
+    button('↩', 'Responder', () => setReply(m));
+    // El botón de la cara despliega los emojis; elegir uno los vuelve a plegar.
+    button('🙂', 'Reaccionar', () => actions.classList.toggle('open'));
+    for (const emoji of REACTIONS) {
+      button(emoji, 'Reaccionar con ' + emoji, () => { actions.classList.remove('open'); react(m, emoji); }, 'emoji');
+    }
+    button('✕', 'Quitar mi reacción', () => { actions.classList.remove('open'); react(m, ''); }, 'emoji');
+    return actions;
   }
 
   // Vuelve a la pantalla vacía (tras quitar el chat abierto).
@@ -278,6 +399,7 @@
     current = null;
     empty.hidden = false;
     header.hidden = box.hidden = form.hidden = true;
+    setReply(null);
   }
 
   $('remove').addEventListener('click', async () => {
@@ -360,10 +482,17 @@
     return el;
   }
 
+  // Muestra las reacciones de un mensaje: los emojis distintos y, si hay
+  // más de una, el total.
+  function setReactions(el, reactions) {
+    const pill = el.querySelector('.reactions');
+    const list = reactions || [];
+    pill.textContent = [...new Set(list)].join('') + (list.length > 1 ? ' ' + list.length : '');
+  }
+
   // Dibuja un mensaje en el chat abierto.
   function addMessage(m) {
-    if (seen.has(m.id)) return;
-    seen.add(m.id);
+    if (shown.has(m.id)) return;
 
     // Solo baja al final si ya estabas abajo o el mensaje es tuyo.
     const stick = m.fromMe || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -376,6 +505,20 @@
       author.className = 'author';
       author.textContent = m.author;
       el.appendChild(author);
+    }
+
+    // Mensaje al que responde, si lo hay.
+    if (m.quoteText) {
+      const quote = document.createElement('div');
+      quote.className = 'quote';
+      const quoteAuthor = document.createElement('div');
+      quoteAuthor.className = 'quote-author';
+      quoteAuthor.textContent = m.quoteAuthor || '';
+      const quoteText = document.createElement('div');
+      quoteText.className = 'quote-text';
+      quoteText.textContent = m.quoteText;
+      quote.append(quoteAuthor, quoteText);
+      el.appendChild(quote);
     }
 
     const media = mediaElement(m);
@@ -393,7 +536,14 @@
     time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     el.appendChild(time);
 
+    const reactions = document.createElement('div');
+    reactions.className = 'reactions';
+    el.appendChild(reactions);
+    setReactions(el, m.reactions);
+    el.appendChild(actionButtons(m));
+
     addDaySeparator(date);
+    shown.set(m.id, el);
     box.appendChild(el);
     if (stick) box.scrollTop = box.scrollHeight;
   }
@@ -421,7 +571,12 @@
   // EventSource reconecta solo si se corta. En cada conexión se recarga del
   // disco lo que pudo llegar mientras tanto.
   const events = new EventSource('/events');
-  events.onmessage = e => onLiveMessage(JSON.parse(e.data));
+  events.addEventListener('message', e => onLiveMessage(JSON.parse(e.data)));
+  events.addEventListener('reaction', e => {
+    const r = JSON.parse(e.data);
+    const el = r.chat === current && shown.get(r.id);
+    if (el) setReactions(el, r.reactions);
+  });
   events.onopen = async () => {
     await loadChats();
     if (current) openChat(current);
@@ -436,7 +591,8 @@
     input.value = '';
     status.textContent = '';
     try {
-      await postJSON('/send', { chat: current, text });
+      await postJSON('/send', { chat: current, text, replyTo: replyTo || '' });
+      setReply(null);
     } catch (err) {
       input.value = text; // devuelve el texto para reintentar
       status.textContent = 'No se pudo enviar: ' + err.message;
@@ -445,9 +601,10 @@
 
   form.addEventListener('submit', e => { e.preventDefault(); send(); });
 
-  // Enter envía; Shift+Enter hace salto de línea.
+  // Enter envía; Shift+Enter hace salto de línea; Escape cancela la respuesta.
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === 'Escape') setReply(null);
   });
 
   // Envía un archivo; lo escrito en la caja de texto va como pie de foto.
