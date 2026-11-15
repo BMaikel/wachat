@@ -1,10 +1,10 @@
-// Historial en disco: guarda los mensajes en history.db (SQLite).
+// Almacén en disco: guarda los chats agregados y sus mensajes en history.db (SQLite).
 package main
 
 import (
 	"database/sql"
-	"errors"
 	"slices"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -15,15 +15,24 @@ const (
 	// Contiene tus conversaciones: nunca lo compartas ni lo subas.
 	historyDSN = "file:history.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	// Columnas de un mensaje, en el orden que usan save y scanMsg.
-	msgColumns = "id, ts, author, text, from_me, kind, file_name, thumb, mime, media"
+	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media"
 )
 
-// history es el almacén de mensajes en disco.
+// history es el almacén de chats y mensajes en disco.
 type history struct {
 	db *sql.DB
 }
 
-// openHistory abre (o crea) la base de datos del historial.
+// chatInfo es un chat agregado, con un resumen de su último mensaje.
+type chatInfo struct {
+	JID      string `json:"jid"`
+	Name     string `json:"name"`
+	LastText string `json:"lastText"`
+	LastKind string `json:"lastKind"`
+	LastTS   int64  `json:"lastTs"`
+}
+
+// openHistory abre (o crea) la base de datos.
 func openHistory() (*history, error) {
 	db, err := sql.Open("sqlite", historyDSN)
 	if err != nil {
@@ -47,6 +56,12 @@ func openHistory() (*history, error) {
 			PRIMARY KEY (chat, id)
 		);
 		CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, ts);
+
+		CREATE TABLE IF NOT EXISTS chats (
+			jid   TEXT    PRIMARY KEY, -- identificador del chat
+			name  TEXT    NOT NULL,    -- nombre que se muestra
+			added INTEGER NOT NULL     -- cuándo se agregó, en segundos Unix
+		);
 	`)
 	if err != nil {
 		db.Close()
@@ -55,15 +70,57 @@ func openHistory() (*history, error) {
 	return &history{db: db}, nil
 }
 
+// chats devuelve los chats agregados, primero el de actividad más reciente.
+func (h *history) chats() ([]chatInfo, error) {
+	rows, err := h.db.Query(`
+		SELECT c.jid, c.name, COALESCE(m.text, ''), COALESCE(m.kind, ''), COALESCE(m.ts, 0)
+		FROM chats c
+		LEFT JOIN messages m ON m.rowid = (
+			SELECT rowid FROM messages WHERE chat = c.jid ORDER BY ts DESC, rowid DESC LIMIT 1
+		)
+		ORDER BY COALESCE(m.ts, c.added) DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	chats := []chatInfo{}
+	for rows.Next() {
+		var c chatInfo
+		if err := rows.Scan(&c.JID, &c.Name, &c.LastText, &c.LastKind, &c.LastTS); err != nil {
+			return nil, err
+		}
+		chats = append(chats, c)
+	}
+	return chats, rows.Err()
+}
+
+// addChat agrega un chat, o actualiza su nombre si ya estaba.
+func (h *history) addChat(jid, name string) error {
+	_, err := h.db.Exec(
+		`INSERT INTO chats (jid, name, added) VALUES (?, ?, ?)
+		 ON CONFLICT (jid) DO UPDATE SET name = excluded.name`,
+		jid, name, time.Now().Unix(),
+	)
+	return err
+}
+
+// removeChat quita un chat de la lista sin borrar sus mensajes.
+func (h *history) removeChat(jid string) error {
+	_, err := h.db.Exec(`DELETE FROM chats WHERE jid = ?`, jid)
+	return err
+}
+
 // save guarda un mensaje. Devuelve false si ya estaba guardado.
-func (h *history) save(chat string, m chatMsg) (bool, error) {
+func (h *history) save(m chatMsg) (bool, error) {
 	media, err := encodeMedia(m.media)
 	if err != nil {
 		return false, err
 	}
 	res, err := h.db.Exec(
-		`INSERT OR IGNORE INTO messages (chat, `+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		chat, m.ID, m.TS, m.Author, m.Text, m.FromMe, m.Kind, m.FileName, m.Thumb, m.mime, media,
+		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		m.Chat, m.ID, m.TS, m.Author, m.Text, m.FromMe, m.Kind, m.FileName, m.Thumb, m.mime, media,
 	)
 	if err != nil {
 		return false, err
@@ -83,7 +140,7 @@ func (h *history) recent(chat string, limit int) ([]chatMsg, error) {
 	}
 	defer rows.Close()
 
-	var msgs []chatMsg
+	msgs := []chatMsg{}
 	for rows.Next() {
 		m, err := scanMsg(rows)
 		if err != nil {
@@ -99,17 +156,14 @@ func (h *history) recent(chat string, limit int) ([]chatMsg, error) {
 func (h *history) find(chat, id string) (chatMsg, bool) {
 	row := h.db.QueryRow(`SELECT `+msgColumns+` FROM messages WHERE chat = ? AND id = ?`, chat, id)
 	m, err := scanMsg(row)
-	if errors.Is(err, sql.ErrNoRows) || err != nil {
-		return chatMsg{}, false
-	}
-	return m, true
+	return m, err == nil
 }
 
 // scanMsg lee una fila (de Query o de QueryRow) y la convierte en chatMsg.
 func scanMsg(row interface{ Scan(...any) error }) (chatMsg, error) {
 	var m chatMsg
 	var media []byte
-	err := row.Scan(&m.ID, &m.TS, &m.Author, &m.Text, &m.FromMe,
+	err := row.Scan(&m.Chat, &m.ID, &m.TS, &m.Author, &m.Text, &m.FromMe,
 		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media)
 	if err != nil {
 		return chatMsg{}, err

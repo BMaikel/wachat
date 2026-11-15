@@ -12,6 +12,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -19,15 +20,22 @@ const maxUpload = 100 << 20 // tamaño máximo por archivo: 100 MB
 
 // outFile describe un archivo que la página quiere enviar.
 type outFile struct {
-	path    string // dónde quedó guardado en disco
-	name    string // nombre original
-	mime    string // tipo que indica el navegador
-	caption string // pie de foto (puede estar vacío)
+	chat    types.JID // chat de destino
+	path    string    // dónde quedó guardado en disco
+	name    string    // nombre original
+	mime    string    // tipo que indica el navegador
+	caption string    // pie de foto (puede estar vacío)
 }
 
 // serveUpload recibe un archivo como cuerpo de la petición y lo envía.
-// El nombre y el pie de foto llegan como parámetros de la URL.
+// El chat, el nombre y el pie de foto llegan como parámetros de la URL.
 func (a *app) serveUpload(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	chat, ok := a.chatFromRequest(w, query.Get("chat"))
+	if !ok {
+		return
+	}
+
 	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -49,8 +57,8 @@ func (a *app) serveUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := r.URL.Query()
 	file := outFile{
+		chat:    chat,
 		path:    tmp.Name(),
 		name:    query.Get("name"),
 		mime:    r.Header.Get("Content-Type"),
@@ -81,7 +89,7 @@ func (a *app) sendFile(ctx context.Context, f outFile) error {
 	// 2. Enviar el mensaje, que solo lleva la referencia y las claves del archivo.
 	msg, media := buildMedia(kind, f, up)
 	id := a.client.GenerateMessageID()
-	resp, err := a.client.SendMessage(ctx, a.chat, msg, whatsmeow.SendRequestExtra{ID: id})
+	resp, err := a.client.SendMessage(ctx, f.chat, msg, whatsmeow.SendRequestExtra{ID: id})
 	if err != nil {
 		return fmt.Errorf("enviar archivo: %w", err)
 	}
@@ -91,6 +99,7 @@ func (a *app) sendFile(ctx context.Context, f outFile) error {
 	_ = os.Rename(f.path, filepath.Join(mediaDir, id))
 
 	a.addMessage(chatMsg{
+		Chat:     f.chat.String(),
 		ID:       resp.ID,
 		TS:       resp.Timestamp.Unix(),
 		Text:     f.caption,

@@ -7,8 +7,51 @@
 <style>
   * { box-sizing: border-box; }
   body {
-    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    margin: 0; height: 100vh; display: flex;
     background: #14171c; color: #e8eaed; font: 15px/1.4 system-ui, sans-serif;
+  }
+  a { color: #7cc4ff; }
+  [hidden] { display: none !important; }
+
+  /* Panel izquierdo: buscador y lista de chats */
+  #sidebar {
+    width: 300px; flex-shrink: 0; display: flex; flex-direction: column;
+    background: #1c2027; border-right: 1px solid #2b313b;
+  }
+  #search {
+    margin: 10px; padding: 9px 12px; border: 0; border-radius: 8px;
+    background: #2b313b; color: inherit; font: inherit; outline: none;
+  }
+  #list { flex: 1; overflow-y: auto; }
+  .item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; cursor: pointer; border-bottom: 1px solid #232831;
+  }
+  .item:hover { background: #232831; }
+  .item.active { background: #2b313b; }
+  .item-body { flex: 1; min-width: 0; }
+  .item-name, .item-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item-name { font-weight: 600; }
+  .item-preview { font-size: 13px; color: #9aa3ad; }
+  .item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .item-time { font-size: 11px; color: #9aa3ad; }
+  .badge {
+    min-width: 20px; padding: 1px 6px; border-radius: 10px; text-align: center;
+    background: #2a8f85; color: #fff; font-size: 12px; font-weight: 600;
+  }
+  .hint { padding: 14px 12px; color: #9aa3ad; font-size: 13px; }
+
+  /* Panel derecho: conversación */
+  #chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #9aa3ad; }
+  #header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px; background: #1c2027; border-bottom: 1px solid #2b313b;
+  }
+  #title { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #remove {
+    padding: 4px 10px; border: 1px solid #3a414d; border-radius: 6px;
+    background: none; color: #9aa3ad; font: inherit; font-size: 12px; cursor: pointer;
   }
   #messages {
     flex: 1; overflow-y: auto; padding: 16px;
@@ -20,48 +63,229 @@
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .msg.me { background: #1f5c56; align-self: flex-end; }
+  .msg.sticker-msg { background: none; padding: 0; }
   .author { font-size: 12px; font-weight: 600; color: #7cc4ff; }
   .time { font-size: 11px; color: #9aa3ad; margin-left: 10px; float: right; margin-top: 5px; }
-  a { color: #7cc4ff; }
-  form { display: flex; gap: 8px; padding: 10px; background: #1c2027; }
-  textarea {
-    flex: 1; height: 42px; resize: none; padding: 10px; border: 0; border-radius: 8px;
-    background: #2b313b; color: inherit; font: inherit; outline: none;
+  .day {
+    align-self: center; margin: 8px 0; padding: 3px 10px; border-radius: 8px;
+    background: #1c2027; color: #9aa3ad; font-size: 12px;
   }
-  button {
-    padding: 0 18px; border: 0; border-radius: 8px;
-    background: #2a8f85; color: #fff; font: inherit; cursor: pointer;
-  }
-  #status { padding: 0 12px 6px; background: #1c2027; color: #ff8a80; font-size: 12px; }
-  #status:empty { display: none; }
   .media { display: block; max-width: 100%; border-radius: 8px; margin-bottom: 4px; }
   img.image { max-height: 320px; cursor: pointer; }
   video.media { width: 300px; max-height: 320px; }
   audio.media { width: 260px; }
   .media.sticker { width: 140px; height: 140px; object-fit: contain; }
-  .msg.sticker-msg { background: none; padding: 0; }
+
+  /* Caja de escritura */
+  #form { display: flex; gap: 8px; padding: 10px; background: #1c2027; }
   #attach { display: flex; align-items: center; padding: 0 6px; font-size: 20px; cursor: pointer; }
-  .day {
-    align-self: center; margin: 8px 0; padding: 3px 10px; border-radius: 8px;
-    background: #1c2027; color: #9aa3ad; font-size: 12px;
+  #input {
+    flex: 1; height: 42px; resize: none; padding: 10px; border: 0; border-radius: 8px;
+    background: #2b313b; color: inherit; font: inherit; outline: none;
   }
+  #form button {
+    padding: 0 18px; border: 0; border-radius: 8px;
+    background: #2a8f85; color: #fff; font: inherit; cursor: pointer;
+  }
+  #status { padding: 0 12px 6px; background: #1c2027; color: #ff8a80; font-size: 12px; }
+  #status:empty { display: none; }
 </style>
 </head>
 <body>
-  <div id="messages"></div>
-  <form id="form">
-    <label id="attach" title="Adjuntar archivo">📎<input type="file" id="file" multiple hidden></label>
-    <textarea id="input" placeholder="Escribe un mensaje" autofocus></textarea>
-    <button>Enviar</button>
-  </form>
-  <div id="status"></div>
+  <aside id="sidebar">
+    <input id="search" type="search" placeholder="Buscar contacto, grupo o número" autocomplete="off">
+    <div id="list"></div>
+  </aside>
+
+  <main id="chat">
+    <div id="empty">Busca un contacto o grupo para empezar</div>
+    <div id="header" hidden>
+      <div id="title"></div>
+      <button id="remove" title="Quitar este chat de la lista">Quitar</button>
+    </div>
+    <div id="messages" hidden></div>
+    <form id="form" hidden>
+      <label id="attach" title="Adjuntar archivo">📎<input type="file" id="file" multiple hidden></label>
+      <textarea id="input" placeholder="Escribe un mensaje"></textarea>
+      <button>Enviar</button>
+    </form>
+    <div id="status"></div>
+  </main>
 
 <script>
-  const box = document.getElementById('messages');
-  const form = document.getElementById('form');
-  const input = document.getElementById('input');
-  const status = document.getElementById('status');
-  const seen = new Set(); // IDs ya dibujados (evita duplicados al reconectar)
+  const $ = id => document.getElementById(id);
+  const search = $('search'), list = $('list');
+  const empty = $('empty'), header = $('header'), title = $('title');
+  const box = $('messages'), form = $('form'), input = $('input'), status = $('status');
+
+  // ---------- Estado ----------
+  let chats = [];        // chats agregados, tal como los devuelve /chats
+  let current = null;    // identificador del chat abierto
+  const unread = {};     // mensajes sin leer por chat (solo mientras la página está abierta)
+  const seen = new Set(); // IDs ya dibujados en el chat abierto
+  let lastDay = '';      // día del último mensaje dibujado
+
+  // Etiquetas para la vista previa de mensajes sin texto.
+  const KIND_LABEL = {
+    image: '📷 Foto', video: '🎥 Video', gif: 'GIF',
+    audio: '🎤 Audio', sticker: 'Sticker', document: '📄 Documento',
+  };
+
+  // Petición al programa. Lanza un error con el texto de la respuesta si falla.
+  async function api(path, options) {
+    const res = await fetch(path, options);
+    if (!res.ok) throw new Error(await res.text());
+    return res;
+  }
+
+  function postJSON(path, data) {
+    return api(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  }
+
+  // ---------- Panel izquierdo ----------
+
+  // Crea una fila del panel (chat agregado o resultado de búsqueda).
+  function makeItem(name, preview, side, onClick) {
+    const item = document.createElement('div');
+    item.className = 'item';
+    item.onclick = onClick;
+
+    const body = document.createElement('div');
+    body.className = 'item-body';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'item-name';
+    nameEl.textContent = name;
+    const previewEl = document.createElement('div');
+    previewEl.className = 'item-preview';
+    previewEl.textContent = preview;
+    body.append(nameEl, previewEl);
+
+    item.append(body);
+    if (side) item.append(side);
+    return item;
+  }
+
+  // Hora si el mensaje es de hoy; si no, día y mes.
+  function shortTime(ts) {
+    if (!ts) return '';
+    const date = new Date(ts * 1000);
+    const today = date.toDateString() === new Date().toDateString();
+    return today
+      ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+  }
+
+  // Dibuja la lista de chats agregados.
+  function renderChats() {
+    if (search.value.trim()) return; // hay una búsqueda en pantalla: no se pisa
+    list.replaceChildren();
+    if (chats.length === 0) {
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = 'Aún no agregaste chats. Usa el buscador de arriba.';
+      list.append(hint);
+      return;
+    }
+    for (const chat of chats) {
+      const side = document.createElement('div');
+      side.className = 'item-side';
+      const time = document.createElement('div');
+      time.className = 'item-time';
+      time.textContent = shortTime(chat.lastTs);
+      side.append(time);
+      if (unread[chat.jid]) {
+        const badge = document.createElement('div');
+        badge.className = 'badge';
+        badge.textContent = unread[chat.jid];
+        side.append(badge);
+      }
+
+      const preview = chat.lastText || KIND_LABEL[chat.lastKind] || '';
+      const item = makeItem(chat.name, preview, side, () => openChat(chat.jid));
+      if (chat.jid === current) item.classList.add('active');
+      list.append(item);
+    }
+  }
+
+  async function loadChats() {
+    chats = await (await api('/chats')).json();
+    renderChats();
+  }
+
+  // Búsqueda: espera a que dejes de escribir para no consultar en cada tecla.
+  let searchTimer;
+  search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = search.value.trim();
+    if (!q) { renderChats(); return; }
+    searchTimer = setTimeout(() => runSearch(q), 250);
+  });
+
+  async function runSearch(q) {
+    const results = await (await api('/search?q=' + encodeURIComponent(q))).json();
+    if (search.value.trim() !== q) return; // el texto cambió mientras se buscaba
+    list.replaceChildren();
+    if (results.length === 0) {
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = 'Sin resultados. También puedes escribir un número con código de país.';
+      list.append(hint);
+      return;
+    }
+    for (const r of results) {
+      list.append(makeItem(r.name, r.group ? 'Grupo' : 'Contacto', null, () => addChat(r)));
+    }
+  }
+
+  // Agrega un resultado de búsqueda a la lista y lo abre.
+  async function addChat(result) {
+    await postJSON('/chats', { jid: result.jid, name: result.name });
+    search.value = '';
+    await loadChats();
+    openChat(result.jid);
+  }
+
+  // ---------- Conversación ----------
+
+  // Abre un chat: carga del disco sus últimos mensajes.
+  async function openChat(jid) {
+    current = jid;
+    unread[jid] = 0;
+    const chat = chats.find(c => c.jid === jid);
+
+    empty.hidden = true;
+    header.hidden = box.hidden = form.hidden = false;
+    title.textContent = chat ? chat.name : jid;
+    status.textContent = '';
+    box.replaceChildren();
+    seen.clear();
+    lastDay = '';
+    renderChats();
+
+    const msgs = await (await api('/messages?chat=' + encodeURIComponent(jid))).json();
+    if (current !== jid) return; // se abrió otro chat mientras cargaba
+    msgs.forEach(addMessage);
+    box.scrollTop = box.scrollHeight;
+    input.focus();
+  }
+
+  // Vuelve a la pantalla vacía (tras quitar el chat abierto).
+  function closeChat() {
+    current = null;
+    empty.hidden = false;
+    header.hidden = box.hidden = form.hidden = true;
+  }
+
+  $('remove').addEventListener('click', async () => {
+    if (!current || !confirm('¿Quitar este chat de la lista? Los mensajes guardados se conservan.')) return;
+    await api('/chats?chat=' + encodeURIComponent(current), { method: 'DELETE' });
+    closeChat();
+    loadChats();
+  });
 
   // Añade el texto al elemento convirtiendo las URL en enlaces.
   // Se usan nodos de texto, nunca innerHTML, para no ejecutar HTML ajeno.
@@ -80,10 +304,21 @@
     });
   }
 
+  // Inserta un separador con la fecha cuando cambia el día.
+  function addDaySeparator(date) {
+    const day = date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+    if (day === lastDay) return;
+    lastDay = day;
+    const el = document.createElement('div');
+    el.className = 'day';
+    el.textContent = day;
+    box.appendChild(el);
+  }
+
   // Crea el elemento multimedia de un mensaje (null si es solo texto).
   // El archivo se pide a /media/ID y solo entonces se descarga de WhatsApp.
   function mediaElement(m) {
-    const src = '/media/' + encodeURIComponent(m.id);
+    const src = '/media/' + encodeURIComponent(m.id) + '?chat=' + encodeURIComponent(m.chat);
     let el;
     switch (m.kind) {
       case 'image':
@@ -125,19 +360,7 @@
     return el;
   }
 
-  let lastDay = ''; // día del último mensaje dibujado
-
-  // Inserta un separador con la fecha cuando cambia el día.
-  function addDaySeparator(date) {
-    const day = date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
-    if (day === lastDay) return;
-    lastDay = day;
-    const el = document.createElement('div');
-    el.className = 'day';
-    el.textContent = day;
-    box.appendChild(el);
-  }
-
+  // Dibuja un mensaje en el chat abierto.
   function addMessage(m) {
     if (seen.has(m.id)) return;
     seen.add(m.id);
@@ -164,9 +387,9 @@
     }
     if (m.text) appendText(el, m.text);
 
+    const date = new Date(m.ts * 1000);
     const time = document.createElement('span');
     time.className = 'time';
-    const date = new Date(m.ts * 1000);
     time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     el.appendChild(time);
 
@@ -175,21 +398,45 @@
     if (stick) box.scrollTop = box.scrollHeight;
   }
 
-  // Mensajes en vivo. EventSource reconecta solo si se corta.
-  new EventSource('/events').onmessage = e => addMessage(JSON.parse(e.data));
+  // ---------- Mensajes en vivo ----------
+
+  // Un mensaje nuevo de cualquier chat agregado: actualiza el panel izquierdo
+  // y, si es del chat abierto, lo dibuja.
+  function onLiveMessage(m) {
+    const chat = chats.find(c => c.jid === m.chat);
+    if (chat) {
+      chat.lastText = m.text;
+      chat.lastKind = m.kind || '';
+      chat.lastTs = m.ts;
+      chats = [chat, ...chats.filter(c => c !== chat)]; // sube al principio
+    }
+    if (m.chat === current) {
+      addMessage(m);
+    } else if (!m.fromMe) {
+      unread[m.chat] = (unread[m.chat] || 0) + 1;
+    }
+    renderChats();
+  }
+
+  // EventSource reconecta solo si se corta. En cada conexión se recarga del
+  // disco lo que pudo llegar mientras tanto.
+  const events = new EventSource('/events');
+  events.onmessage = e => onLiveMessage(JSON.parse(e.data));
+  events.onopen = async () => {
+    await loadChats();
+    if (current) openChat(current);
+    else if (chats.length > 0) openChat(chats[0].jid);
+  };
+
+  // ---------- Envío ----------
 
   async function send() {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || !current) return;
     input.value = '';
     status.textContent = '';
     try {
-      const res = await fetch('/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-      });
-      if (!res.ok) throw new Error(await res.text());
+      await postJSON('/send', { chat: current, text });
     } catch (err) {
       input.value = text; // devuelve el texto para reintentar
       status.textContent = 'No se pudo enviar: ' + err.message;
@@ -202,19 +449,20 @@
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   });
-    // Envía un archivo; lo escrito en la caja de texto va como pie de foto.
+
+  // Envía un archivo; lo escrito en la caja de texto va como pie de foto.
   async function sendFile(file) {
+    if (!current) return;
     const caption = input.value.trim();
     input.value = '';
     status.textContent = 'Enviando ' + file.name + '…';
     try {
-      const params = new URLSearchParams({ name: file.name, caption });
-      const res = await fetch('/upload?' + params, {
+      const params = new URLSearchParams({ chat: current, name: file.name, caption });
+      await api('/upload?' + params, {
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
       });
-      if (!res.ok) throw new Error(await res.text());
       status.textContent = '';
     } catch (err) {
       input.value = caption; // devuelve el texto para reintentar
@@ -228,7 +476,7 @@
   }
 
   // Botón de adjuntar.
-  const fileInput = document.getElementById('file');
+  const fileInput = $('file');
   fileInput.addEventListener('change', async () => {
     await sendFiles([...fileInput.files]);
     fileInput.value = ''; // permite volver a elegir el mismo archivo

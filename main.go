@@ -1,42 +1,39 @@
-// wachat: cliente ligero de WhatsApp para un solo chat.
-// Paso 3: elegir el chat y mostrar solo sus mensajes de texto.
+// wachat: cliente ligero de WhatsApp. Solo sigue los chats que tú agregas.
 package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
+
 	"github.com/mdp/qrterminal/v3"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
-	"go.mau.fi/whatsmeow/proto/waE2E"
-	"google.golang.org/protobuf/proto"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 
 	_ "modernc.org/sqlite" // driver SQLite en Go puro (se registra como "sqlite")
 )
 
-const (
-	// Archivo de sesión. Da acceso a tu WhatsApp: nunca lo compartas ni lo subas.
-	sessionDSN = "file:session.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
-	// Archivo con el número (o ID de grupo) del único chat que se muestra.
-	chatFile = "chat.txt"
-)
+// Archivo de sesión. Da acceso a tu WhatsApp: nunca lo compartas ni lo subas.
+const sessionDSN = "file:session.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 
-// app agrupa lo que necesitan los manejadores de eventos.
+// app agrupa lo que necesitan los manejadores de eventos y el servidor web.
 type app struct {
 	client    *whatsmeow.Client
-	chat      types.JID  // el único chat que nos interesa
-	hub       *hub       // reparte los mensajes a la página
+	hub       *hub       // reparte los mensajes nuevos a la página
+	history   *history   // mensajes y chats guardados en disco
 	downloads sync.Mutex // hace las descargas de multimedia de una en una
-	history   *history   // mensajes guardados en disco
+	groups    groupCache // nombres de tus grupos, para el buscador
+
+	trackedMu sync.RWMutex
+	tracked   map[types.JID]bool // chats agregados: los únicos que se guardan
 }
 
 func main() {
@@ -48,11 +45,6 @@ func main() {
 
 func run() error {
 	ctx := context.Background()
-
-	chat, err := loadChat()
-	if err != nil {
-		return err
-	}
 
 	// Solo errores de la librería, sin colores ANSI.
 	log := waLog.Stdout("wa", "ERROR", false)
@@ -76,7 +68,15 @@ func run() error {
 	}
 	defer hist.db.Close()
 
-	a := &app{client: whatsmeow.NewClient(device, log), chat: chat, hub: newHub(), history: hist}
+	a := &app{
+		client:  whatsmeow.NewClient(device, log),
+		hub:     newHub(),
+		history: hist,
+		tracked: make(map[types.JID]bool),
+	}
+	if err := a.loadTracked(); err != nil {
+		return fmt.Errorf("leer chats: %w", err)
+	}
 	a.client.ManualHistorySyncDownload = true // no descargar el historial de chats
 	a.client.AddEventHandler(a.handleEvent)
 
@@ -112,35 +112,6 @@ func run() error {
 	return nil
 }
 
-// loadChat lee chat.txt y devuelve el identificador del chat elegido.
-// Acepta un número con código de país (51987654321) o un ID de grupo (...@g.us).
-func loadChat() (types.JID, error) {
-	data, err := os.ReadFile(chatFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return types.JID{}, fmt.Errorf("falta %s: créalo con el número del chat, con código de país y sin '+'", chatFile)
-	} else if err != nil {
-		return types.JID{}, fmt.Errorf("leer %s: %w", chatFile, err)
-	}
-	text := strings.TrimSpace(string(data))
-
-	// ID completo (por ejemplo, un grupo).
-	if strings.Contains(text, "@") {
-		return types.ParseJID(text)
-	}
-
-	// Número de teléfono: nos quedamos solo con los dígitos.
-	digits := strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1 // descarta espacios, guiones, '+', etc.
-	}, text)
-	if digits == "" {
-		return types.JID{}, fmt.Errorf("%s no contiene un número válido", chatFile)
-	}
-	return types.NewJID(digits, types.DefaultUserServer), nil
-}
-
 // showQR dibuja cada código QR que llega (caducan y se renuevan solos).
 func showQR(qrChan <-chan whatsmeow.QRChannelItem) {
 	for item := range qrChan {
@@ -158,7 +129,7 @@ func showQR(qrChan <-chan whatsmeow.QRChannelItem) {
 func (a *app) handleEvent(evt any) {
 	switch e := evt.(type) {
 	case *events.Connected:
-		fmt.Println("Conectado. Mostrando solo el chat", a.chat.User, "- Ctrl+C para salir.")
+		fmt.Println("Conectado. Ctrl+C para salir.")
 	case *events.LoggedOut:
 		fmt.Println("Sesión cerrada desde el móvil. Borra session.db y vuelve a vincular.")
 	case *events.Message:
@@ -166,55 +137,43 @@ func (a *app) handleEvent(evt any) {
 	}
 }
 
-// handleMessage descarta todo lo que no sea del chat elegido y publica el resto.
+// handleMessage descarta todo lo que no sea de un chat agregado y guarda el resto.
 func (a *app) handleMessage(e *events.Message) {
-	if a.chatID(e.Info) != a.chat {
-		return // otro chat: se ignora sin guardar nada
+	chat, ok := a.trackedChat(e.Info.Chat)
+	if !ok {
+		return // chat no agregado: se ignora sin guardar nada
 	}
-	if msg, ok := newChatMsg(e); ok {
+	if msg, ok := newChatMsg(e, chat.String()); ok {
 		a.addMessage(msg)
 	}
 }
 
-// sendText envía un texto al chat elegido y lo publica en la página,
-// porque WhatsApp no devuelve a este dispositivo sus propios envíos.
-func (a *app) sendText(ctx context.Context, text string) error {
-	resp, err := a.client.SendMessage(ctx, a.chat, &waE2E.Message{
-		Conversation: proto.String(text),
-	})
-	if err != nil {
-		return fmt.Errorf("enviar mensaje: %w", err)
-	}
-	a.addMessage(chatMsg{
-		ID:     resp.ID,
-		TS:     resp.Timestamp.Unix(),
-		Text:   text,
-		FromMe: true,
-	})
-	return nil
-}
-
-// chatID devuelve el identificador del chat de un mensaje en forma comparable.
-// WhatsApp a veces usa un ID interno (@lid) en lugar del número; aquí se
-// traduce al número usando el mapa que la librería guarda en la sesión.
-func (a *app) chatID(info types.MessageInfo) types.JID {
-	chat := info.Chat.ToNonAD()
-	if chat.Server == types.HiddenUserServer {
-		pn, err := a.client.Store.LIDs.GetPNForLID(context.Background(), chat)
-		if err == nil && !pn.IsEmpty() {
-			chat = pn.ToNonAD()
-		}
-	}
-	return chat
-}
-
 // addMessage guarda un mensaje en el historial y lo muestra en la página.
 func (a *app) addMessage(m chatMsg) {
-	isNew, err := a.history.save(a.chat.String(), m)
+	isNew, err := a.history.save(m)
 	if err != nil {
 		fmt.Println("Error guardando mensaje:", err)
 	} else if !isNew {
 		return // WhatsApp lo reenvió: ya estaba guardado y mostrado
 	}
 	a.hub.publish(m)
+}
+
+// sendText envía un texto a un chat y lo publica en la página,
+// porque WhatsApp no devuelve a este dispositivo sus propios envíos.
+func (a *app) sendText(ctx context.Context, chat types.JID, text string) error {
+	resp, err := a.client.SendMessage(ctx, chat, &waE2E.Message{
+		Conversation: proto.String(text),
+	})
+	if err != nil {
+		return fmt.Errorf("enviar mensaje: %w", err)
+	}
+	a.addMessage(chatMsg{
+		Chat:   chat.String(),
+		ID:     resp.ID,
+		TS:     resp.Timestamp.Unix(),
+		Text:   text,
+		FromMe: true,
+	})
+	return nil
 }

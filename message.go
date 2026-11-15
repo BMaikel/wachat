@@ -12,10 +12,11 @@ import (
 // chatMsg es un mensaje tal como lo recibe la página.
 // Los campos en minúscula son internos y no se envían al navegador.
 type chatMsg struct {
-	ID       string `json:"id"`
-	TS       int64  `json:"ts"`                 // fecha en segundos Unix
-	Author   string `json:"author,omitempty"`   // solo se rellena en grupos
-	Text     string `json:"text"`               // texto o pie de foto
+	Chat     string `json:"chat"`             // identificador del chat
+	ID       string `json:"id"`               // ID del mensaje en WhatsApp
+	TS       int64  `json:"ts"`               // fecha en segundos Unix
+	Author   string `json:"author,omitempty"` // solo se rellena en grupos
+	Text     string `json:"text"`             // texto o pie de foto
 	FromMe   bool   `json:"fromMe"`
 	Kind     string `json:"kind,omitempty"`     // image, video, gif, audio, sticker, document
 	FileName string `json:"fileName,omitempty"` // solo documentos
@@ -25,11 +26,12 @@ type chatMsg struct {
 	media whatsmeow.DownloadableMessage // referencia para descargar bajo demanda
 }
 
-// newChatMsg convierte un mensaje recibido. Devuelve false si no hay nada
-// que mostrar (reacciones, avisos internos del protocolo, etc.).
-func newChatMsg(e *events.Message) (chatMsg, bool) {
+// newChatMsg convierte un mensaje recibido en el chat indicado. Devuelve false
+// si no hay nada que mostrar (reacciones, avisos internos del protocolo, etc.).
+func newChatMsg(e *events.Message, chat string) (chatMsg, bool) {
 	m := e.Message
 	out := chatMsg{
+		Chat:   chat,
 		ID:     e.Info.ID,
 		TS:     e.Info.Timestamp.Unix(),
 		FromMe: e.Info.IsFromMe,

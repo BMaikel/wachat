@@ -1,29 +1,30 @@
-// Servidor web local: sirve la página, empuja mensajes en vivo y recibe envíos.
+// Servidor web local: sirve la página, empuja mensajes en vivo y atiende sus peticiones.
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
-	"sync"
-	"context"
 	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+
+	"go.mau.fi/whatsmeow/types"
 )
 
 const (
-	listenAddr = "127.0.0.1:8765" // solo accesible desde este PC
-	pageHistory = 200             // mensajes que se cargan al abrir la página
-	mediaDir   = "media"          // carpeta donde se guarda la multimedia descargada
+	listenAddr  = "127.0.0.1:8765" // solo accesible desde este PC
+	pageHistory = 200              // mensajes que se cargan al abrir un chat
+	mediaDir    = "media"          // carpeta donde se guarda la multimedia descargada
 )
 
 //go:embed index.html
 var indexHTML []byte
 
-// hub guarda los mensajes recientes y los reparte a las pestañas abiertas.
 // hub reparte los mensajes nuevos a las pestañas abiertas.
 // No guarda nada: el historial vive en disco.
 type hub struct {
@@ -68,10 +69,15 @@ func (h *hub) unsubscribe(ch chan chatMsg) {
 func (a *app) serveWeb() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveIndex)
-	mux.HandleFunc("GET /events", a.serveEvents)
-	mux.HandleFunc("POST /send", a.serveSend)
-	mux.HandleFunc("GET /media/{id}", a.serveMedia)
-	mux.HandleFunc("POST /upload", a.serveUpload)
+	mux.HandleFunc("GET /events", a.serveEvents)     // mensajes nuevos en vivo
+	mux.HandleFunc("GET /chats", a.serveChats)       // lista de chats agregados
+	mux.HandleFunc("POST /chats", a.serveAddChat)    // agregar un chat
+	mux.HandleFunc("DELETE /chats", a.serveDelChat)  // quitar un chat
+	mux.HandleFunc("GET /messages", a.serveMessages) // historial de un chat
+	mux.HandleFunc("GET /search", a.serveSearch)     // buscar contactos y grupos
+	mux.HandleFunc("POST /send", a.serveSend)        // enviar texto
+	mux.HandleFunc("POST /upload", a.serveUpload)    // enviar un archivo
+	mux.HandleFunc("GET /media/{id}", a.serveMedia)  // multimedia de un mensaje
 	return http.ListenAndServe(listenAddr, localOnly(mux))
 }
 
@@ -88,12 +94,39 @@ func localOnly(next http.Handler) http.Handler {
 	})
 }
 
+// writeJSON responde con un valor en formato JSON.
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(value)
+}
+
+// readJSON lee el cuerpo JSON de una petición. Si es inválido, responde con
+// un error y devuelve false.
+func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10) // límite de 64 KB
+	if err := json.NewDecoder(r.Body).Decode(value); err != nil {
+		http.Error(w, "petición inválida", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// chatFromRequest valida el chat que indica la página. Si no es un chat
+// agregado, responde con un error y devuelve false.
+func (a *app) chatFromRequest(w http.ResponseWriter, value string) (types.JID, bool) {
+	chat, ok := a.parseTracked(value)
+	if !ok {
+		http.Error(w, "chat desconocido", http.StatusNotFound)
+	}
+	return chat, ok
+}
+
 func serveIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(indexHTML)
 }
 
-// serveEvents mantiene abierta la conexión y empuja cada mensaje (SSE).
+// serveEvents mantiene abierta la conexión y empuja cada mensaje nuevo (SSE).
 func (a *app) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -103,31 +136,17 @@ func (a *app) serveEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 
-	// Primero se suscribe y después lee el disco, para no perder ningún mensaje
-	// que llegue en medio (la página descarta los repetidos).
 	ch := a.hub.subscribe()
 	defer a.hub.unsubscribe(ch)
 
-	backlog, err := a.history.recent(a.chat.String(), pageHistory)
-	if err != nil {
-		fmt.Println("Error leyendo historial:", err)
-	}
-
-	write := func(m chatMsg) {
-		data, _ := json.Marshal(m)
-		fmt.Fprintf(w, "data: %s\n\n", data)
-	}
-
-	// Primero lo ya recibido en esta sesión; después, lo nuevo según llega.
-	for _, m := range backlog {
-		write(m)
-	}
+	fmt.Fprint(w, ": conectado\n\n") // comentario SSE: confirma la conexión
 	flusher.Flush()
 
 	for {
 		select {
 		case m := <-ch:
-			write(m)
+			data, _ := json.Marshal(m)
+			fmt.Fprintf(w, "data: %s\n\n", data)
 			flusher.Flush()
 		case <-r.Context().Done():
 			return // la pestaña se cerró
@@ -135,14 +154,86 @@ func (a *app) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveSend recibe {"text": "..."} de la página y lo envía por WhatsApp.
+// serveChats devuelve los chats agregados con su último mensaje.
+func (a *app) serveChats(w http.ResponseWriter, r *http.Request) {
+	chats, err := a.history.chats()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, chats)
+}
+
+// serveAddChat agrega un chat a partir de un resultado del buscador.
+func (a *app) serveAddChat(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		JID  string `json:"jid"`
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	jid, err := types.ParseJID(body.JID)
+	isChat := jid.Server == types.DefaultUserServer || jid.Server == types.HiddenUserServer ||
+		jid.Server == types.GroupServer
+	if err != nil || jid.User == "" || !isChat {
+		http.Error(w, "identificador de chat inválido", http.StatusBadRequest)
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = jid.User
+	}
+	if err := a.addChat(jid, name); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveDelChat quita un chat de la lista.
+func (a *app) serveDelChat(w http.ResponseWriter, r *http.Request) {
+	chat, ok := a.chatFromRequest(w, r.URL.Query().Get("chat"))
+	if !ok {
+		return
+	}
+	if err := a.removeChat(chat); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveMessages devuelve los últimos mensajes guardados de un chat.
+func (a *app) serveMessages(w http.ResponseWriter, r *http.Request) {
+	chat, ok := a.chatFromRequest(w, r.URL.Query().Get("chat"))
+	if !ok {
+		return
+	}
+	msgs, err := a.history.recent(chat.String(), pageHistory)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, msgs)
+}
+
+// serveSearch busca contactos y grupos por nombre.
+func (a *app) serveSearch(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, a.search(r.Context(), r.URL.Query().Get("q")))
+}
+
+// serveSend recibe {"chat": "...", "text": "..."} y lo envía por WhatsApp.
 func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Chat string `json:"chat"`
 		Text string `json:"text"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10) // límite de 64 KB
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "petición inválida", http.StatusBadRequest)
+	if !readJSON(w, r, &body) {
+		return
+	}
+	chat, ok := a.chatFromRequest(w, body.Chat)
+	if !ok {
 		return
 	}
 	text := strings.TrimSpace(body.Text)
@@ -150,7 +241,7 @@ func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mensaje vacío", http.StatusBadRequest)
 		return
 	}
-	if err := a.sendText(r.Context(), text); err != nil {
+	if err := a.sendText(r.Context(), chat, text); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -159,7 +250,7 @@ func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 
 // serveMedia entrega la multimedia de un mensaje, descargándola si hace falta.
 func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
-	msg, ok := a.history.find(a.chat.String(), r.PathValue("id"))
+	msg, ok := a.history.find(r.URL.Query().Get("chat"), r.PathValue("id"))
 	if !ok || msg.media == nil || !safeName(msg.ID) {
 		http.NotFound(w, r)
 		return
