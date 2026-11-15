@@ -40,11 +40,13 @@
   audio.media { width: 260px; }
   .media.sticker { width: 140px; height: 140px; object-fit: contain; }
   .msg.sticker-msg { background: none; padding: 0; }
+  #attach { display: flex; align-items: center; padding: 0 6px; font-size: 20px; cursor: pointer; }
 </style>
 </head>
 <body>
   <div id="messages"></div>
   <form id="form">
+    <label id="attach" title="Adjuntar archivo">📎<input type="file" id="file" multiple hidden></label>
     <textarea id="input" placeholder="Escribe un mensaje" autofocus></textarea>
     <button>Enviar</button>
   </form>
@@ -180,6 +182,52 @@
   // Enter envía; Shift+Enter hace salto de línea.
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+    // Envía un archivo; lo escrito en la caja de texto va como pie de foto.
+  async function sendFile(file) {
+    const caption = input.value.trim();
+    input.value = '';
+    status.textContent = 'Enviando ' + file.name + '…';
+    try {
+      const params = new URLSearchParams({ name: file.name, caption });
+      const res = await fetch('/upload?' + params, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      status.textContent = '';
+    } catch (err) {
+      input.value = caption; // devuelve el texto para reintentar
+      status.textContent = 'No se pudo enviar: ' + err.message;
+    }
+  }
+
+  // Envía varios archivos de uno en uno.
+  async function sendFiles(files) {
+    for (const file of files) await sendFile(file);
+  }
+
+  // Botón de adjuntar.
+  const fileInput = document.getElementById('file');
+  fileInput.addEventListener('change', async () => {
+    await sendFiles([...fileInput.files]);
+    fileInput.value = ''; // permite volver a elegir el mismo archivo
+  });
+
+  // Arrastrar y soltar archivos sobre la ventana.
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    sendFiles([...e.dataTransfer.files]);
+  });
+
+  // Pegar una imagen copiada (Ctrl+V).
+  input.addEventListener('paste', e => {
+    if (e.clipboardData.files.length > 0) {
+      e.preventDefault();
+      sendFiles([...e.clipboardData.files]);
+    }
   });
 </script>
 </body>

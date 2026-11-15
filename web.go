@@ -87,6 +87,7 @@ func (a *app) serveWeb() error {
 	mux.HandleFunc("GET /events", a.serveEvents)
 	mux.HandleFunc("POST /send", a.serveSend)
 	mux.HandleFunc("GET /media/{id}", a.serveMedia)
+	mux.HandleFunc("POST /upload", a.serveUpload)
 	return http.ListenAndServe(listenAddr, localOnly(mux))
 }
 
