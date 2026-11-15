@@ -5,12 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"time"
 
-	"github.com/mdp/qrterminal/v3"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -29,28 +30,58 @@ const (
 	// Nombre con el que se guardan tus propias reacciones, las envíes desde
 	// aquí o desde el móvil, para que cuenten como una sola persona.
 	reactionFromMe = "me"
+	// Como el programa no tiene consola, los avisos y errores van a este archivo.
+	logFile = "wachat.log"
+	// Espera entre intentos de conexión cuando no hay internet al arrancar.
+	retryDelay = 10 * time.Second
 )
 
 // app agrupa lo que necesitan los manejadores de eventos y el servidor web.
 type app struct {
 	client    *whatsmeow.Client
-	hub       *hub       // reparte los mensajes nuevos a la página
+	hub       *hub       // reparte los avisos en vivo a la página
 	history   *history   // mensajes y chats guardados en disco
 	downloads sync.Mutex // hace las descargas de multimedia de una en una
+	avatars   sync.Mutex // hace las descargas de fotos de perfil de una en una
 	groups    groupCache // nombres de tus grupos, para el buscador
+	status    status     // estado de la conexión, para mostrarlo en la página
 
 	trackedMu sync.RWMutex
 	tracked   map[types.JID]bool // chats agregados: los únicos que se guardan
+
+	quit     chan struct{} // se cierra cuando la página pide salir
+	quitOnce sync.Once
 }
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Println("Error:", err)
+		fmt.Println("Error:", err) // va a wachat.log
 		os.Exit(1)
 	}
 }
 
 func run() error {
+	// Trabaja siempre en la carpeta del .exe, se abra desde donde se abra,
+	// para que la sesión y el historial estén siempre en el mismo sitio.
+	if exe, err := os.Executable(); err == nil {
+		os.Chdir(filepath.Dir(exe))
+	}
+
+	// Reserva el puerto de la página. Si está ocupado es que wachat ya está
+	// abierto: basta con mostrar la página y terminar.
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		openBrowser()
+		return nil
+	}
+	defer listener.Close()
+
+	// Sin consola no hay dónde escribir: la salida se redirige a un archivo.
+	// El archivo queda abierto hasta que el programa termina.
+	if file, err := os.Create(logFile); err == nil {
+		os.Stdout, os.Stderr = file, file
+	}
+
 	ctx := context.Background()
 
 	// Solo errores de la librería, sin colores ANSI.
@@ -80,6 +111,7 @@ func run() error {
 		hub:     newHub(),
 		history: hist,
 		tracked: make(map[types.JID]bool),
+		quit:    make(chan struct{}),
 	}
 	if err := a.loadTracked(); err != nil {
 		return fmt.Errorf("leer chats: %w", err)
@@ -87,47 +119,62 @@ func run() error {
 	a.client.ManualHistorySyncDownload = true // no descargar el historial de chats
 	a.client.AddEventHandler(a.handleEvent)
 
+	// La página arranca antes de conectar, porque es ella la que muestra el
+	// código QR y el estado de la conexión.
+	go func() {
+		if err := a.serveWeb(listener); err != nil {
+			fmt.Println("Error del servidor web:", err)
+		}
+	}()
+	openBrowser()
+
 	if a.client.Store.ID == nil {
 		// Primera vez: vincular con QR. El canal se pide antes de conectar.
 		qrChan, err := a.client.GetQRChannel(ctx)
 		if err != nil {
 			return fmt.Errorf("pedir QR: %w", err)
 		}
-		if err := a.client.Connect(); err != nil {
-			return fmt.Errorf("conectar: %w", err)
-		}
-		go showQR(qrChan)
-	} else if err := a.client.Connect(); err != nil {
-		return fmt.Errorf("conectar: %w", err)
+		go a.showQR(qrChan)
 	}
+	go a.connect()
 
-	// Servidor de la página, en segundo plano.
-	go func() {
-		if err := a.serveWeb(); err != nil {
-			fmt.Println("Error del servidor web:", err)
-		}
-	}()
-	fmt.Println("Abre http://" + listenAddr + " en Brave.")
-
-	// Mantiene el programa vivo hasta pulsar Ctrl+C.
+	// Espera a que la página pida salir (o a Ctrl+C si se ejecuta en consola).
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
-	<-stop
+	select {
+	case <-stop:
+	case <-a.quit:
+	}
 
 	a.client.Disconnect()
-	fmt.Println("Desconectado.")
 	return nil
 }
 
-// showQR dibuja cada código QR que llega (caducan y se renuevan solos).
-func showQR(qrChan <-chan whatsmeow.QRChannelItem) {
+// connect conecta con WhatsApp. Si falla (por ejemplo, sin internet al
+// arrancar), lo reintenta cada cierto tiempo. Una vez conectado, la propia
+// librería se encarga de reconectar si la conexión se corta.
+func (a *app) connect() {
+	for {
+		err := a.client.Connect()
+		if err == nil || errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+			return
+		}
+		fmt.Println("No se pudo conectar, se reintentará:", err)
+		time.Sleep(retryDelay)
+	}
+}
+
+// showQR pasa a la página cada código QR que llega (caducan y se renuevan solos).
+func (a *app) showQR(qrChan <-chan whatsmeow.QRChannelItem) {
 	for item := range qrChan {
-		if item.Event == "code" {
-			fmt.Println("Escanea este QR: WhatsApp > Dispositivos vinculados > Vincular un dispositivo")
-			qrterminal.GenerateHalfBlock(item.Code, qrterminal.L, os.Stdout)
-		} else {
-			// "success", "timeout" o un error de vinculación.
+		switch item.Event {
+		case "code":
+			a.status.set(a.hub, stateQR, item.Code)
+		case "success":
+			a.status.set(a.hub, stateConnecting, "")
+		default: // "timeout" o un error de vinculación
 			fmt.Println("Vinculación:", item.Event)
+			a.status.set(a.hub, stateQRExpired, "")
 		}
 	}
 }
@@ -136,13 +183,31 @@ func showQR(qrChan <-chan whatsmeow.QRChannelItem) {
 func (a *app) handleEvent(evt any) {
 	switch e := evt.(type) {
 	case *events.Connected:
-		fmt.Println("Conectado. Ctrl+C para salir.")
+		a.status.set(a.hub, stateConnected, "")
+	case *events.Disconnected:
+		a.status.set(a.hub, stateConnecting, "")
 	case *events.LoggedOut:
-		fmt.Println("Sesión cerrada desde el móvil. Borra session.db y vuelve a vincular.")
+		a.status.set(a.hub, stateLoggedOut, "")
 	case *events.Message:
 		a.handleMessage(e)
 	case *events.Receipt:
 		a.handleReceipt(e)
+	}
+}
+
+// handleMessage descarta todo lo que no sea de un chat agregado y guarda el resto.
+func (a *app) handleMessage(e *events.Message) {
+	chat, ok := a.trackedChat(e.Info.Chat)
+	if !ok {
+		return // chat no agregado: se ignora sin guardar nada
+	}
+	if reaction := e.Message.GetReactionMessage(); reaction != nil {
+		a.handleReaction(chat.String(), e, reaction)
+		return
+	}
+	if msg, ok := newChatMsg(e, chat.String()); ok {
+		msg.QuoteAuthor = a.displayName(msg.quoteFrom)
+		a.addMessage(msg)
 	}
 }
 
@@ -194,22 +259,6 @@ func (a *app) markChatRead(ctx context.Context, chat types.JID) error {
 	}
 	a.hub.publish("read", readUpdate{Chat: chat.String()})
 	return nil
-}
-
-// handleMessage descarta todo lo que no sea de un chat agregado y guarda el resto.
-func (a *app) handleMessage(e *events.Message) {
-	chat, ok := a.trackedChat(e.Info.Chat)
-	if !ok {
-		return // chat no agregado: se ignora sin guardar nada
-	}
-	if reaction := e.Message.GetReactionMessage(); reaction != nil {
-		a.handleReaction(chat.String(), e, reaction)
-		return
-	}
-	if msg, ok := newChatMsg(e, chat.String()); ok {
-		msg.QuoteAuthor = a.displayName(msg.quoteFrom)
-		a.addMessage(msg)
-	}
 }
 
 // handleReaction guarda una reacción recibida (o su retirada).

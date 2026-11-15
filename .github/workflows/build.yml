@@ -10,13 +10,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-          cache: false          # aún no hay go.sum que usar como clave de caché
+          cache: false          # no hay go.sum que usar como clave de caché
 
       # Resuelve y descarga las dependencias que use el código
       - run: go mod tidy
 
-      # Compila para Windows; -s -w quita símbolos de depuración (exe más pequeño)
-      - run: GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o wachat.exe .
+      # Compila para Windows.
+      #   -s -w          quita símbolos de depuración (exe más pequeño)
+      #   -H=windowsgui  programa sin ventana de consola
+      - run: GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o wachat.exe .
 
       - uses: actions/upload-artifact@v4
         with:

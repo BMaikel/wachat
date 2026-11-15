@@ -30,6 +30,32 @@
   .item:hover { background: #232831; }
   .item.active { background: #2b313b; }
   .item-body { flex: 1; min-width: 0; }
+
+  /* Foto de perfil en círculo; debajo queda la inicial por si no hay foto */
+  .avatar {
+    position: relative; width: 40px; height: 40px; flex-shrink: 0; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 50%; background: #3a414d; font-weight: 600;
+  }
+  .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+  /* Pie del panel: estado de la conexión y botón de salir */
+  #footer {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    border-top: 1px solid #2b313b; font-size: 12px; color: #9aa3ad;
+  }
+  #conn { flex: 1; }
+  #quit {
+    padding: 3px 10px; border: 1px solid #3a414d; border-radius: 6px;
+    background: none; color: #9aa3ad; font: inherit; cursor: pointer;
+  }
+
+  /* Pantalla de vinculación con el código QR */
+  #overlay {
+    position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 16px; background: #14171c;
+  }
+  #qr { padding: 12px; border-radius: 12px; background: #fff; }
   .item-name, .item-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .item-name { font-weight: 600; }
   .item-preview { font-size: 13px; color: #9aa3ad; }
@@ -133,11 +159,21 @@
   <aside id="sidebar">
     <input id="search" type="search" placeholder="Buscar contacto, grupo o número" autocomplete="off">
     <div id="list"></div>
+    <div id="footer">
+      <span id="conn">Conectando…</span>
+      <button id="quit" title="Cerrar wachat">Salir</button>
+    </div>
   </aside>
+
+  <div id="overlay" hidden>
+    <img id="qr" alt="Código QR para vincular">
+    <div>Escanea el código: WhatsApp &gt; Dispositivos vinculados &gt; Vincular un dispositivo</div>
+  </div>
 
   <main id="chat">
     <div id="empty">Busca un contacto o grupo para empezar</div>
     <div id="header" hidden>
+      <div id="headerAvatar"></div>
       <div id="title"></div>
       <button id="remove" title="Quitar este chat de la lista">Quitar</button>
     </div>
@@ -195,11 +231,29 @@
 
   // ---------- Panel izquierdo ----------
 
+  // Crea el círculo de un chat: la foto de perfil si la hay y, si no, la
+  // inicial del nombre. Sin identificador (resultados de búsqueda) solo la inicial.
+  function makeAvatar(name, jid) {
+    const el = document.createElement('div');
+    el.className = 'avatar';
+    el.textContent = ([...name.trim()][0] || '?').toUpperCase();
+    if (jid) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.onerror = () => img.remove(); // sin foto: queda la inicial
+      img.src = '/avatar?chat=' + encodeURIComponent(jid);
+      el.append(img);
+    }
+    return el;
+  }
+
   // Crea una fila del panel (chat agregado o resultado de búsqueda).
-  function makeItem(name, preview, side, onClick) {
+  function makeItem(name, preview, side, onClick, jid) {
     const item = document.createElement('div');
     item.className = 'item';
     item.onclick = onClick;
+    item.append(makeAvatar(name, jid));
 
     const body = document.createElement('div');
     body.className = 'item-body';
@@ -252,7 +306,7 @@
       }
 
       const preview = chat.lastText || KIND_LABEL[chat.lastKind] || '';
-      const item = makeItem(chat.name, preview, side, () => openChat(chat.jid));
+      const item = makeItem(chat.name, preview, side, () => openChat(chat.jid), chat.jid);
       if (chat.jid === current) item.classList.add('active');
       list.append(item);
     }
@@ -306,6 +360,7 @@
     empty.hidden = true;
     header.hidden = box.hidden = form.hidden = false;
     title.textContent = chat ? chat.name : jid;
+    $('headerAvatar').replaceChildren(makeAvatar(title.textContent, jid));
     status.textContent = '';
     limit = PAGE;
     setReply(null);
@@ -598,7 +653,37 @@
     if (chat) chat.unread = 0;
     renderChats();
   });
+  // Estado de la conexión con WhatsApp, que antes se veía en la consola.
+  const STATUS_TEXT = {
+    connecting: 'Conectando…',
+    connected: 'Conectado',
+    qr: 'Esperando vinculación',
+    'qr-expired': 'El código QR caducó. Pulsa Salir y abre wachat de nuevo.',
+    loggedout: 'Sesión cerrada desde el móvil. Pulsa Salir, borra session.db y abre wachat de nuevo.',
+  };
+
+  function setStatus(state) {
+    $('conn').textContent = STATUS_TEXT[state] || state;
+    $('overlay').hidden = state !== 'qr';
+    // Cada código nuevo cambia la dirección para que la imagen se recargue.
+    if (state === 'qr') $('qr').src = '/qr.png?t=' + Date.now();
+  }
+
+  events.addEventListener('status', e => setStatus(JSON.parse(e.data).state));
+
+  // Si se pierde el contacto con el programa (por ejemplo, porque se cerró).
+  events.onerror = () => { $('conn').textContent = 'wachat no está en ejecución'; };
+
+  // Cierra el programa. La pestaña queda abierta pero ya sin conexión.
+  $('quit').addEventListener('click', async () => {
+    if (!confirm('¿Cerrar wachat? Dejarás de recibir mensajes aquí hasta que lo abras de nuevo.')) return;
+    events.close();
+    await api('/quit', { method: 'POST' }).catch(() => {});
+    $('conn').textContent = 'wachat se cerró. Puedes cerrar esta pestaña.';
+  });
+
   events.onopen = async () => {
+    setStatus((await (await api('/status')).json()).state);
     await loadChats();
     if (current) openChat(current);
     else if (chats.length > 0) openChat(chats[0].jid);

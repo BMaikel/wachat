@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ var indexHTML []byte
 
 // liveEvent es un aviso en vivo para la página.
 type liveEvent struct {
-	name string // "message" (mensaje nuevo), "reaction" (reacciones) o "read" (chat leído)
+	name string // "message", "reaction", "read" (chat leído) o "status" (conexión)
 	data any    // contenido, se envía como JSON
 }
 
@@ -85,8 +86,9 @@ func (h *hub) unsubscribe(ch chan liveEvent) {
 	delete(h.subs, ch)
 }
 
-// serveWeb arranca el servidor local. Bloquea mientras el servidor funciona.
-func (a *app) serveWeb() error {
+// serveWeb atiende la página en el puerto ya reservado.
+// Bloquea mientras el servidor funciona.
+func (a *app) serveWeb(listener net.Listener) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveIndex)
 	mux.HandleFunc("GET /events", a.serveEvents)     // avisos en vivo
@@ -100,7 +102,11 @@ func (a *app) serveWeb() error {
 	mux.HandleFunc("POST /read", a.serveRead)        // marcar un chat como leído
 	mux.HandleFunc("POST /upload", a.serveUpload)    // enviar un archivo
 	mux.HandleFunc("GET /media/{id}", a.serveMedia)  // multimedia de un mensaje
-	return http.ListenAndServe(listenAddr, localOnly(mux))
+	mux.HandleFunc("GET /avatar", a.serveAvatar)     // foto de perfil de un chat
+	mux.HandleFunc("GET /status", a.serveStatus)     // estado de la conexión
+	mux.HandleFunc("GET /qr.png", a.serveQR)         // código QR para vincular
+	mux.HandleFunc("POST /quit", a.serveQuit)        // cerrar el programa
+	return http.Serve(listener, localOnly(mux))
 }
 
 // localOnly rechaza peticiones que no vengan de nuestra propia página,

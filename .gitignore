@@ -1,6 +1,9 @@
 # La sesión da acceso a tu WhatsApp: nunca debe subirse
 session.db*
+# Tus conversaciones
 history.db*
-# Binarios y multimedia descargada
+# Binarios, multimedia, fotos de perfil y registro de errores
 *.exe
 media/
+avatars/
+wachat.log
