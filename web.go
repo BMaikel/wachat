@@ -29,7 +29,7 @@ var indexHTML []byte
 
 // liveEvent es un aviso en vivo para la página.
 type liveEvent struct {
-	name string // "message" (mensaje nuevo) o "reaction" (cambio de reacciones)
+	name string // "message" (mensaje nuevo), "reaction" (reacciones) o "read" (chat leído)
 	data any    // contenido, se envía como JSON
 }
 
@@ -38,6 +38,11 @@ type reactionUpdate struct {
 	Chat      string   `json:"chat"`
 	ID        string   `json:"id"`
 	Reactions []string `json:"reactions"`
+}
+
+// readUpdate avisa de que un chat ya no tiene mensajes sin leer.
+type readUpdate struct {
+	Chat string `json:"chat"`
 }
 
 // hub reparte los avisos en vivo a las pestañas abiertas.
@@ -92,6 +97,7 @@ func (a *app) serveWeb() error {
 	mux.HandleFunc("GET /search", a.serveSearch)     // buscar contactos y grupos
 	mux.HandleFunc("POST /send", a.serveSend)        // enviar texto
 	mux.HandleFunc("POST /react", a.serveReact)      // reaccionar a un mensaje
+	mux.HandleFunc("POST /read", a.serveRead)        // marcar un chat como leído
 	mux.HandleFunc("POST /upload", a.serveUpload)    // enviar un archivo
 	mux.HandleFunc("GET /media/{id}", a.serveMedia)  // multimedia de un mensaje
 	return http.ListenAndServe(listenAddr, localOnly(mux))
@@ -289,6 +295,26 @@ func (a *app) serveReact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.sendReaction(r.Context(), chat, body.ID, body.Emoji); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveRead recibe {"chat"} y marca como leídos los mensajes de ese chat.
+// La página lo llama cuando tienes el chat abierto y a la vista.
+func (a *app) serveRead(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Chat string `json:"chat"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	chat, ok := a.chatFromRequest(w, body.Chat)
+	if !ok {
+		return
+	}
+	if err := a.markChatRead(r.Context(), chat); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

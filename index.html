@@ -163,7 +163,6 @@
   // ---------- Estado ----------
   let chats = [];        // chats agregados, tal como los devuelve /chats
   let current = null;    // identificador del chat abierto
-  const unread = {};     // mensajes sin leer por chat (solo mientras la página está abierta)
   const shown = new Map(); // mensajes dibujados en el chat abierto: ID -> elemento
   let lastDay = '';      // día del último mensaje dibujado
   let replyTo = null;    // ID del mensaje al que se está respondiendo
@@ -245,10 +244,10 @@
       time.className = 'item-time';
       time.textContent = shortTime(chat.lastTs);
       side.append(time);
-      if (unread[chat.jid]) {
+      if (chat.unread) {
         const badge = document.createElement('div');
         badge.className = 'badge';
-        badge.textContent = unread[chat.jid];
+        badge.textContent = chat.unread;
         side.append(badge);
       }
 
@@ -302,7 +301,6 @@
   // Abre un chat: carga del disco sus últimos mensajes.
   async function openChat(jid) {
     current = jid;
-    unread[jid] = 0;
     const chat = chats.find(c => c.jid === jid);
 
     empty.hidden = true;
@@ -316,7 +314,24 @@
     await loadMessages();
     box.scrollTop = box.scrollHeight;
     input.focus();
+    markRead();
   }
+
+  // Marca como leído el chat abierto, pero solo si de verdad lo estás viendo:
+  // con la pestaña visible y la ventana activa. Así el otro lado no recibe
+  // el doble check azul por mensajes que no has visto.
+  function markRead() {
+    const chat = chats.find(c => c.jid === current);
+    if (!chat || !chat.unread) return;
+    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    postJSON('/read', { chat: current }).catch(err => {
+      status.textContent = 'No se pudo marcar como leído: ' + err.message;
+    });
+  }
+
+  // Al volver a la pestaña o a la ventana, se marca lo que llegó mientras tanto.
+  document.addEventListener('visibilitychange', markRead);
+  window.addEventListener('focus', markRead);
 
   // Pide al programa los últimos mensajes del chat abierto y los dibuja.
   async function loadMessages() {
@@ -559,11 +574,11 @@
       chat.lastKind = m.kind || '';
       chat.lastTs = m.ts;
       chats = [chat, ...chats.filter(c => c !== chat)]; // sube al principio
+      if (!m.fromMe) chat.unread = (chat.unread || 0) + 1;
     }
     if (m.chat === current) {
       addMessage(m);
-    } else if (!m.fromMe) {
-      unread[m.chat] = (unread[m.chat] || 0) + 1;
+      markRead(); // si lo estás viendo, se marca como leído al momento
     }
     renderChats();
   }
@@ -576,6 +591,12 @@
     const r = JSON.parse(e.data);
     const el = r.chat === current && shown.get(r.id);
     if (el) setReactions(el, r.reactions);
+  });
+  // Un chat quedó leído (desde aquí o desde el móvil): se quita su contador.
+  events.addEventListener('read', e => {
+    const chat = chats.find(c => c.jid === JSON.parse(e.data).chat);
+    if (chat) chat.unread = 0;
+    renderChats();
   });
   events.onopen = async () => {
     await loadChats();

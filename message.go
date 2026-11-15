@@ -30,6 +30,7 @@ type chatMsg struct {
 	media     whatsmeow.DownloadableMessage // referencia para descargar bajo demanda
 	quoteFrom string                        // identificador de quien escribió el mensaje citado
 	sender    string                        // identificador de quien escribió este mensaje
+	unread    bool                          // recibido y aún no marcado como leído
 }
 
 // Nombres de cada tipo de mensaje, para resumir un mensaje citado sin texto.
@@ -47,6 +48,7 @@ func newChatMsg(e *events.Message, chat string) (chatMsg, bool) {
 		TS:     e.Info.Timestamp.Unix(),
 		FromMe: e.Info.IsFromMe,
 		sender: e.Info.Sender.ToNonAD().String(),
+		unread: !e.Info.IsFromMe,
 	}
 	if e.Info.IsGroup && !e.Info.IsFromMe {
 		out.Author = e.Info.PushName

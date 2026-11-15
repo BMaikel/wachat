@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"time"
 
 	"github.com/mdp/qrterminal/v3"
 	"go.mau.fi/whatsmeow"
@@ -140,7 +141,59 @@ func (a *app) handleEvent(evt any) {
 		fmt.Println("Sesión cerrada desde el móvil. Borra session.db y vuelve a vincular.")
 	case *events.Message:
 		a.handleMessage(e)
+	case *events.Receipt:
+		a.handleReceipt(e)
 	}
+}
+
+// handleReceipt atiende los avisos de lectura. Solo interesa uno: el que
+// indica que leíste un chat desde el móvil u otro dispositivo, para quitar
+// aquí también la marca de no leído.
+func (a *app) handleReceipt(e *events.Receipt) {
+	isRead := e.Type == types.ReceiptTypeRead || e.Type == types.ReceiptTypeReadSelf
+	if !e.IsFromMe || !isRead {
+		return
+	}
+	chat, ok := a.trackedChat(e.Chat)
+	if !ok {
+		return
+	}
+	if err := a.history.markRead(chat.String()); err != nil {
+		fmt.Println("Error marcando como leído:", err)
+		return
+	}
+	a.hub.publish("read", readUpdate{Chat: chat.String()})
+}
+
+// markChatRead envía a WhatsApp el aviso de lectura (doble check azul) de
+// los mensajes pendientes de un chat y los marca como leídos en el disco.
+func (a *app) markChatRead(ctx context.Context, chat types.JID) error {
+	pending, err := a.history.unread(chat.String())
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	// WhatsApp pide un aviso por autor, así que se agrupan los mensajes
+	// (en un chat individual solo hay un autor).
+	bySender := make(map[string][]types.MessageID)
+	for _, m := range pending {
+		bySender[m.sender] = append(bySender[m.sender], m.id)
+	}
+	for sender, ids := range bySender {
+		author, _ := types.ParseJID(sender) // vacío si no se guardó: válido fuera de grupos
+		if err := a.client.MarkRead(ctx, ids, time.Now(), chat, author); err != nil {
+			return fmt.Errorf("avisar de lectura: %w", err)
+		}
+	}
+
+	if err := a.history.markRead(chat.String()); err != nil {
+		return err
+	}
+	a.hub.publish("read", readUpdate{Chat: chat.String()})
+	return nil
 }
 
 // handleMessage descarta todo lo que no sea de un chat agregado y guarda el resto.

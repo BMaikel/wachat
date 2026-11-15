@@ -15,7 +15,7 @@ const (
 	// Contiene tus conversaciones: nunca lo compartas ni lo subas.
 	historyDSN = "file:history.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	// Columnas de un mensaje, en el orden que usan save y scanMsg.
-	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender"
+	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender, unread"
 )
 
 // history es el almacén de chats y mensajes en disco.
@@ -30,6 +30,13 @@ type chatInfo struct {
 	LastText string `json:"lastText"`
 	LastKind string `json:"lastKind"`
 	LastTS   int64  `json:"lastTs"`
+	Unread   int    `json:"unread"` // mensajes recibidos sin leer
+}
+
+// unreadMsg es un mensaje recibido que aún no se ha marcado como leído.
+type unreadMsg struct {
+	id     string
+	sender string // quién lo escribió
 }
 
 // openHistory abre (o crea) la base de datos.
@@ -72,8 +79,7 @@ func openHistory() (*history, error) {
 		);
 	`)
 	if err == nil {
-		// Columnas añadidas después de la primera versión de la tabla.
-		err = ensureColumns(db, "messages", "quote_author", "quote_text", "sender")
+		err = upgradeSchema(db)
 	}
 	if err != nil {
 		db.Close()
@@ -82,13 +88,19 @@ func openHistory() (*history, error) {
 	return &history{db: db}, nil
 }
 
-// ensureColumns añade a una tabla las columnas de texto que aún no tenga.
-// Así una base de datos creada por una versión anterior sigue sirviendo.
-func ensureColumns(db *sql.DB, table string, columns ...string) error {
+// upgradeSchema añade lo que se incorporó después de la primera versión de
+// las tablas, para que una base de datos antigua siga sirviendo.
+func upgradeSchema(db *sql.DB) error {
+	columns := []struct{ name, definition string }{
+		{"quote_author", "TEXT NOT NULL DEFAULT ''"},
+		{"quote_text", "TEXT NOT NULL DEFAULT ''"},
+		{"sender", "TEXT NOT NULL DEFAULT ''"},
+		{"unread", "INTEGER NOT NULL DEFAULT 0"},
+	}
 	for _, column := range columns {
 		var count int
 		err := db.QueryRow(
-			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column,
+			`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, column.name,
 		).Scan(&count)
 		if err != nil {
 			return err
@@ -96,18 +108,21 @@ func ensureColumns(db *sql.DB, table string, columns ...string) error {
 		if count > 0 {
 			continue // ya existe
 		}
-		_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`)
+		_, err = db.Exec(`ALTER TABLE messages ADD COLUMN ` + column.name + ` ` + column.definition)
 		if err != nil {
 			return err
 		}
 	}
-	return nil
+	// Índice pequeño que solo contiene los mensajes sin leer.
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_unread ON messages (chat) WHERE unread = 1`)
+	return err
 }
 
 // chats devuelve los chats agregados, primero el de actividad más reciente.
 func (h *history) chats() ([]chatInfo, error) {
 	rows, err := h.db.Query(`
-		SELECT c.jid, c.name, COALESCE(m.text, ''), COALESCE(m.kind, ''), COALESCE(m.ts, 0)
+		SELECT c.jid, c.name, COALESCE(m.text, ''), COALESCE(m.kind, ''), COALESCE(m.ts, 0),
+			(SELECT COUNT(*) FROM messages WHERE chat = c.jid AND unread = 1)
 		FROM chats c
 		LEFT JOIN messages m ON m.rowid = (
 			SELECT rowid FROM messages WHERE chat = c.jid ORDER BY ts DESC, rowid DESC LIMIT 1
@@ -122,7 +137,7 @@ func (h *history) chats() ([]chatInfo, error) {
 	chats := []chatInfo{}
 	for rows.Next() {
 		var c chatInfo
-		if err := rows.Scan(&c.JID, &c.Name, &c.LastText, &c.LastKind, &c.LastTS); err != nil {
+		if err := rows.Scan(&c.JID, &c.Name, &c.LastText, &c.LastKind, &c.LastTS, &c.Unread); err != nil {
 			return nil, err
 		}
 		chats = append(chats, c)
@@ -153,9 +168,9 @@ func (h *history) save(m chatMsg) (bool, error) {
 		return false, err
 	}
 	res, err := h.db.Exec(
-		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Chat, m.ID, m.TS, m.Author, m.Text, m.FromMe, m.Kind, m.FileName, m.Thumb, m.mime, media,
-		m.QuoteAuthor, m.QuoteText, m.sender,
+		m.QuoteAuthor, m.QuoteText, m.sender, m.unread,
 	)
 	if err != nil {
 		return false, err
@@ -197,6 +212,31 @@ func (h *history) recent(chat string, limit int) ([]chatMsg, error) {
 		msgs[i].Reactions = reactions[msgs[i].ID]
 	}
 	return msgs, nil
+}
+
+// unread devuelve los mensajes recibidos de un chat que siguen sin leer.
+func (h *history) unread(chat string) ([]unreadMsg, error) {
+	rows, err := h.db.Query(`SELECT id, sender FROM messages WHERE chat = ? AND unread = 1`, chat)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var pending []unreadMsg
+	for rows.Next() {
+		var m unreadMsg
+		if err := rows.Scan(&m.id, &m.sender); err != nil {
+			return nil, err
+		}
+		pending = append(pending, m)
+	}
+	return pending, rows.Err()
+}
+
+// markRead marca como leídos todos los mensajes de un chat.
+func (h *history) markRead(chat string) error {
+	_, err := h.db.Exec(`UPDATE messages SET unread = 0 WHERE chat = ? AND unread = 1`, chat)
+	return err
 }
 
 // setReaction guarda la reacción de alguien a un mensaje. Un emoji vacío
@@ -266,7 +306,7 @@ func scanMsg(row interface{ Scan(...any) error }) (chatMsg, error) {
 	var m chatMsg
 	var media []byte
 	err := row.Scan(&m.Chat, &m.ID, &m.TS, &m.Author, &m.Text, &m.FromMe,
-		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender)
+		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender, &m.unread)
 	if err != nil {
 		return chatMsg{}, err
 	}
