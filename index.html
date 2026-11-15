@@ -399,21 +399,37 @@
     shown.clear();
     lastDay = '';
 
-    // Si llegaron tantos como se pidieron, puede haber más antiguos.
+    // Botón del principio del chat. Si llegaron tantos mensajes como se
+    // pidieron, puede haber más guardados en disco; si no, ya se ve todo lo
+    // guardado y lo único que queda es pedir más al móvil.
+    const older = document.createElement('button');
+    older.id = 'older';
     if (msgs.length === limit) {
-      const older = document.createElement('button');
-      older.id = 'older';
       older.textContent = 'Cargar mensajes anteriores';
-      older.onclick = loadOlder;
-      box.append(older);
+      older.onclick = () => loadOlder();
+    } else {
+      older.textContent = 'Pedir mensajes anteriores al móvil';
+      older.onclick = requestHistory;
     }
+    box.append(older);
     msgs.forEach(addMessage);
   }
 
-  // Carga una tanda más de mensajes antiguos sin mover lo que estás leyendo.
-  async function loadOlder() {
+  // Pide al móvil mensajes más antiguos de este chat. Llegan al cabo de unos
+  // segundos con un aviso "history" (ver más abajo).
+  async function requestHistory() {
+    try {
+      await postJSON('/history', { chat: current });
+      status.textContent = 'Pedido al móvil. Puede tardar unos segundos; el teléfono debe tener internet.';
+    } catch (err) {
+      status.textContent = 'No se pudo pedir el historial: ' + err.message;
+    }
+  }
+
+  // Carga más mensajes antiguos sin mover lo que estás leyendo.
+  async function loadOlder(extra = PAGE) {
     const before = box.scrollHeight;
-    limit += PAGE;
+    limit += extra;
     await loadMessages();
     box.scrollTop = box.scrollHeight - before;
   }
@@ -647,6 +663,18 @@
     const el = r.chat === current && shown.get(r.id);
     if (el) setReactions(el, r.reactions);
   });
+  // El móvil respondió a una petición de mensajes antiguos.
+  events.addEventListener('history', e => {
+    const h = JSON.parse(e.data);
+    if (h.chat !== current) return;
+    if (h.count === 0) {
+      status.textContent = 'El móvil no devolvió mensajes más antiguos.';
+      return;
+    }
+    status.textContent = '';
+    loadOlder(h.count); // amplía lo cargado para que se vean los recién llegados
+  });
+
   // Un chat quedó leído (desde aquí o desde el móvil): se quita su contador.
   events.addEventListener('read', e => {
     const chat = chats.find(c => c.jid === JSON.parse(e.data).chat);

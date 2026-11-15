@@ -30,7 +30,7 @@ var indexHTML []byte
 
 // liveEvent es un aviso en vivo para la página.
 type liveEvent struct {
-	name string // "message", "reaction", "read" (chat leído) o "status" (conexión)
+	name string // "message", "reaction", "read", "status" o "history" (mensajes antiguos)
 	data any    // contenido, se envía como JSON
 }
 
@@ -100,6 +100,7 @@ func (a *app) serveWeb(listener net.Listener) error {
 	mux.HandleFunc("POST /send", a.serveSend)        // enviar texto
 	mux.HandleFunc("POST /react", a.serveReact)      // reaccionar a un mensaje
 	mux.HandleFunc("POST /read", a.serveRead)        // marcar un chat como leído
+	mux.HandleFunc("POST /history", a.serveHistory)  // pedir mensajes antiguos al móvil
 	mux.HandleFunc("POST /upload", a.serveUpload)    // enviar un archivo
 	mux.HandleFunc("GET /media/{id}", a.serveMedia)  // multimedia de un mensaje
 	mux.HandleFunc("GET /avatar", a.serveAvatar)     // foto de perfil de un chat
@@ -321,6 +322,26 @@ func (a *app) serveRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.markChatRead(r.Context(), chat); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveHistory recibe {"chat"} y pide al móvil mensajes anteriores de ese chat.
+// Los mensajes llegan después, con un aviso "history" a la página.
+func (a *app) serveHistory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Chat string `json:"chat"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	chat, ok := a.chatFromRequest(w, body.Chat)
+	if !ok {
+		return
+	}
+	if err := a.requestHistory(r.Context(), chat); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

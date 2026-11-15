@@ -189,6 +189,13 @@ func (a *app) handleEvent(evt any) {
 	case *events.LoggedOut:
 		a.status.set(a.hub, stateLoggedOut, "")
 	case *events.Message:
+		// La respuesta a una petición de historial llega como un mensaje
+		// interno de tu propio móvil, no como mensaje de un chat.
+		notification := e.Message.GetProtocolMessage().GetHistorySyncNotification()
+		if e.Info.IsFromMe && notification != nil {
+			go a.handleBackfill(notification)
+			return
+		}
 		a.handleMessage(e)
 	case *events.Receipt:
 		a.handleReceipt(e)
@@ -205,10 +212,24 @@ func (a *app) handleMessage(e *events.Message) {
 		a.handleReaction(chat.String(), e, reaction)
 		return
 	}
-	if msg, ok := newChatMsg(e, chat.String()); ok {
-		msg.QuoteAuthor = a.displayName(msg.quoteFrom)
+	if msg, ok := a.buildMsg(e, chat.String()); ok {
 		a.addMessage(msg)
 	}
+}
+
+// buildMsg convierte un mensaje de WhatsApp y completa los nombres que
+// dependen de tus contactos: el autor de la cita y, en grupos, el del mensaje.
+func (a *app) buildMsg(e *events.Message, chat string) (chatMsg, bool) {
+	msg, ok := newChatMsg(e, chat)
+	if !ok {
+		return chatMsg{}, false
+	}
+	msg.QuoteAuthor = a.displayName(msg.quoteFrom)
+	// Los mensajes del historial no traen el nombre visible de quien escribe.
+	if msg.Author == "" && e.Info.IsGroup && !e.Info.IsFromMe {
+		msg.Author = a.displayName(msg.sender)
+	}
+	return msg, true
 }
 
 // handleReceipt atiende los avisos de lectura. Solo interesa uno: el que

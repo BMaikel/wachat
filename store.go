@@ -294,6 +294,14 @@ func (h *history) chatReactions(chat string) (map[string][]string, error) {
 	return byMsg, rows.Err()
 }
 
+// oldest devuelve el mensaje más antiguo guardado de un chat.
+func (h *history) oldest(chat string) (chatMsg, bool) {
+	row := h.db.QueryRow(
+		`SELECT `+msgColumns+` FROM messages WHERE chat = ? ORDER BY ts ASC, rowid ASC LIMIT 1`, chat)
+	m, err := scanMsg(row)
+	return m, err == nil
+}
+
 // find busca un mensaje por su ID dentro de un chat.
 func (h *history) find(chat, id string) (chatMsg, bool) {
 	row := h.db.QueryRow(`SELECT `+msgColumns+` FROM messages WHERE chat = ? AND id = ?`, chat, id)
