@@ -16,7 +16,7 @@ import (
 
 const (
 	listenAddr = "127.0.0.1:8765" // solo accesible desde este PC
-	maxHistory = 200              // mensajes que se conservan en RAM
+	pageHistory = 200             // mensajes que se cargan al abrir la página
 	mediaDir   = "media"          // carpeta donde se guarda la multimedia descargada
 )
 
@@ -24,38 +24,22 @@ const (
 var indexHTML []byte
 
 // hub guarda los mensajes recientes y los reparte a las pestañas abiertas.
+// hub reparte los mensajes nuevos a las pestañas abiertas.
+// No guarda nada: el historial vive en disco.
 type hub struct {
-	mu      sync.Mutex
-	history []chatMsg
-	subs    map[chan chatMsg]struct{}
+	mu   sync.Mutex
+	subs map[chan chatMsg]struct{}
 }
 
 func newHub() *hub {
 	return &hub{subs: make(map[chan chatMsg]struct{})}
 }
 
-// find busca un mensaje reciente por su ID.
-func (h *hub) find(id string) (chatMsg, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	for _, m := range h.history {
-		if m.ID == id {
-			return m, true
-		}
-	}
-	return chatMsg{}, false
-}
-
-// publish guarda un mensaje y lo envía a todas las pestañas conectadas.
+// publish envía un mensaje a todas las pestañas conectadas.
 func (h *hub) publish(m chatMsg) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.history = append(h.history, m)
-	if len(h.history) > maxHistory {
-		h.history = h.history[len(h.history)-maxHistory:]
-	}
 	for ch := range h.subs {
 		select {
 		case ch <- m:
@@ -64,14 +48,14 @@ func (h *hub) publish(m chatMsg) {
 	}
 }
 
-// subscribe devuelve los mensajes ya recibidos y un canal con los nuevos.
-func (h *hub) subscribe() ([]chatMsg, chan chatMsg) {
+// subscribe devuelve un canal por el que llegan los mensajes nuevos.
+func (h *hub) subscribe() chan chatMsg {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	ch := make(chan chatMsg, 32)
 	h.subs[ch] = struct{}{}
-	return append([]chatMsg(nil), h.history...), ch
+	return ch
 }
 
 func (h *hub) unsubscribe(ch chan chatMsg) {
@@ -119,8 +103,15 @@ func (a *app) serveEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 
-	backlog, ch := a.hub.subscribe()
+	// Primero se suscribe y después lee el disco, para no perder ningún mensaje
+	// que llegue en medio (la página descarta los repetidos).
+	ch := a.hub.subscribe()
 	defer a.hub.unsubscribe(ch)
+
+	backlog, err := a.history.recent(a.chat.String(), pageHistory)
+	if err != nil {
+		fmt.Println("Error leyendo historial:", err)
+	}
 
 	write := func(m chatMsg) {
 		data, _ := json.Marshal(m)
@@ -168,7 +159,7 @@ func (a *app) serveSend(w http.ResponseWriter, r *http.Request) {
 
 // serveMedia entrega la multimedia de un mensaje, descargándola si hace falta.
 func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
-	msg, ok := a.hub.find(r.PathValue("id"))
+	msg, ok := a.history.find(a.chat.String(), r.PathValue("id"))
 	if !ok || msg.media == nil || !safeName(msg.ID) {
 		http.NotFound(w, r)
 		return

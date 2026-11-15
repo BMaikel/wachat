@@ -41,6 +41,10 @@
   .media.sticker { width: 140px; height: 140px; object-fit: contain; }
   .msg.sticker-msg { background: none; padding: 0; }
   #attach { display: flex; align-items: center; padding: 0 6px; font-size: 20px; cursor: pointer; }
+  .day {
+    align-self: center; margin: 8px 0; padding: 3px 10px; border-radius: 8px;
+    background: #1c2027; color: #9aa3ad; font-size: 12px;
+  }
 </style>
 </head>
 <body>
@@ -121,6 +125,19 @@
     return el;
   }
 
+  let lastDay = ''; // día del último mensaje dibujado
+
+  // Inserta un separador con la fecha cuando cambia el día.
+  function addDaySeparator(date) {
+    const day = date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+    if (day === lastDay) return;
+    lastDay = day;
+    const el = document.createElement('div');
+    el.className = 'day';
+    el.textContent = day;
+    box.appendChild(el);
+  }
+
   function addMessage(m) {
     if (seen.has(m.id)) return;
     seen.add(m.id);
@@ -149,9 +166,11 @@
 
     const time = document.createElement('span');
     time.className = 'time';
-    time.textContent = m.time;
+    const date = new Date(m.ts * 1000);
+    time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     el.appendChild(time);
 
+    addDaySeparator(date);
     box.appendChild(el);
     if (stick) box.scrollTop = box.scrollHeight;
   }

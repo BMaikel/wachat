@@ -36,6 +36,7 @@ type app struct {
 	chat      types.JID  // el único chat que nos interesa
 	hub       *hub       // reparte los mensajes a la página
 	downloads sync.Mutex // hace las descargas de multimedia de una en una
+	history   *history   // mensajes guardados en disco
 }
 
 func main() {
@@ -69,7 +70,13 @@ func run() error {
 		return fmt.Errorf("leer dispositivo: %w", err)
 	}
 
-	a := &app{client: whatsmeow.NewClient(device, log), chat: chat, hub: newHub()}
+	hist, err := openHistory()
+	if err != nil {
+		return fmt.Errorf("abrir historial: %w", err)
+	}
+	defer hist.db.Close()
+
+	a := &app{client: whatsmeow.NewClient(device, log), chat: chat, hub: newHub(), history: hist}
 	a.client.ManualHistorySyncDownload = true // no descargar el historial de chats
 	a.client.AddEventHandler(a.handleEvent)
 
@@ -165,7 +172,7 @@ func (a *app) handleMessage(e *events.Message) {
 		return // otro chat: se ignora sin guardar nada
 	}
 	if msg, ok := newChatMsg(e); ok {
-		a.hub.publish(msg)
+		a.addMessage(msg)
 	}
 }
 
@@ -178,9 +185,9 @@ func (a *app) sendText(ctx context.Context, text string) error {
 	if err != nil {
 		return fmt.Errorf("enviar mensaje: %w", err)
 	}
-	a.hub.publish(chatMsg{
+	a.addMessage(chatMsg{
 		ID:     resp.ID,
-		Time:   resp.Timestamp.Format("15:04"),
+		TS:     resp.Timestamp.Unix(),
 		Text:   text,
 		FromMe: true,
 	})
@@ -199,4 +206,15 @@ func (a *app) chatID(info types.MessageInfo) types.JID {
 		}
 	}
 	return chat
+}
+
+// addMessage guarda un mensaje en el historial y lo muestra en la página.
+func (a *app) addMessage(m chatMsg) {
+	isNew, err := a.history.save(a.chat.String(), m)
+	if err != nil {
+		fmt.Println("Error guardando mensaje:", err)
+	} else if !isNew {
+		return // WhatsApp lo reenvió: ya estaba guardado y mostrado
+	}
+	a.hub.publish(m)
 }

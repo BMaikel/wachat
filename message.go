@@ -13,7 +13,7 @@ import (
 // Los campos en minúscula son internos y no se envían al navegador.
 type chatMsg struct {
 	ID       string `json:"id"`
-	Time     string `json:"time"`
+	TS       int64  `json:"ts"`                 // fecha en segundos Unix
 	Author   string `json:"author,omitempty"`   // solo se rellena en grupos
 	Text     string `json:"text"`               // texto o pie de foto
 	FromMe   bool   `json:"fromMe"`
@@ -31,7 +31,7 @@ func newChatMsg(e *events.Message) (chatMsg, bool) {
 	m := e.Message
 	out := chatMsg{
 		ID:     e.Info.ID,
-		Time:   e.Info.Timestamp.Format("15:04"),
+		TS:     e.Info.Timestamp.Unix(),
 		FromMe: e.Info.IsFromMe,
 	}
 	if e.Info.IsGroup && !e.Info.IsFromMe {

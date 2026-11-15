@@ -90,9 +90,9 @@ func (a *app) sendFile(ctx context.Context, f outFile) error {
 	// Si el renombrado fallara, la página la descargaría de WhatsApp como cualquier otra.
 	_ = os.Rename(f.path, filepath.Join(mediaDir, id))
 
-	a.hub.publish(chatMsg{
+	a.addMessage(chatMsg{
 		ID:       resp.ID,
-		Time:     resp.Timestamp.Format("15:04"),
+		TS:       resp.Timestamp.Unix(),
 		Text:     f.caption,
 		FromMe:   true,
 		Kind:     kind,
