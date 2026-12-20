@@ -36,7 +36,7 @@ var emojiFont []byte
 
 // liveEvent es un aviso en vivo para la página.
 type liveEvent struct {
-	name string // "message", "reaction", "read", "status" o "history" (mensajes antiguos)
+	name string // "message", "reaction", "read", "status", "history" o "synced" (puesta al día terminada)
 	data any    // contenido, se envía como JSON
 }
 
@@ -391,6 +391,7 @@ func (a *app) serveGapDismiss(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveMedia entrega la multimedia de un mensaje, descargándola si hace falta.
+// Con "size=preview", las fotos se entregan reducidas al tamaño del chat.
 func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
 	msg, ok := a.history.find(r.URL.Query().Get("chat"), r.PathValue("id"))
 	if !ok || msg.media == nil || !safeName(msg.ID) {
@@ -404,8 +405,17 @@ func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if msg.Kind == "image" && r.URL.Query().Get("size") == "preview" {
+		if preview := a.previewPath(path); preview != "" {
+			path = preview
+		}
+	}
+
 	w.Header().Set("Content-Type", safeMime(msg))
 	w.Header().Set("X-Content-Type-Options", "nosniff") // que el navegador no adivine el tipo
+	// El archivo de un mensaje no cambia nunca: el navegador puede guardarlo
+	// y volver a mostrarlo sin pedirlo otra vez.
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	if msg.Kind == "document" {
 		// Los documentos se descargan siempre; nunca se abren dentro de la página.
 		w.Header().Set("Content-Disposition",

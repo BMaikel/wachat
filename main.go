@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -34,6 +35,9 @@ const (
 	logFile = "wachat.log"
 	// Espera entre intentos de conexión cuando no hay internet al arrancar.
 	retryDelay = 10 * time.Second
+	// Tiempo máximo de la puesta al día con lo que llegó con wachat cerrado,
+	// por si WhatsApp no avisara de que terminó.
+	syncTimeout = 3 * time.Minute
 )
 
 // app agrupa lo que necesitan los manejadores de eventos y el servidor web.
@@ -43,6 +47,7 @@ type app struct {
 	history   *history   // mensajes y chats guardados en disco
 	downloads sync.Mutex // hace las descargas de multimedia de una en una
 	avatars   sync.Mutex // hace las descargas de fotos de perfil de una en una
+	previews  sync.Mutex // crea las vistas previas de fotos de una en una
 	groups    groupCache // nombres de tus grupos, para el buscador
 	status    status     // estado de la conexión, para mostrarlo en la página
 
@@ -53,6 +58,10 @@ type app struct {
 	gapPending map[string]bool // chats con una petición de relleno de hueco en curso
 
 	settingsMu sync.Mutex // protege settings.json y la imagen de fondo
+
+	syncMu    sync.Mutex
+	syncing   bool        // recibiendo lo que llegó mientras wachat estaba cerrado
+	syncTimer *time.Timer // da la puesta al día por terminada si se alarga
 
 	quit     chan struct{} // se cierra cuando la página pide salir
 	quitOnce sync.Once
@@ -80,6 +89,10 @@ func run() error {
 		return nil
 	}
 	defer listener.Close()
+
+	// Límite de memoria orientativo: al acercarse, Go limpia más a menudo y
+	// devuelve antes a Windows la memoria que ya no usa. No es un tope duro.
+	debug.SetMemoryLimit(64 << 20) // 64 MB
 
 	// Sin consola no hay dónde escribir: la salida se redirige a un archivo.
 	// El archivo queda abierto hasta que el programa termina.
@@ -190,9 +203,20 @@ func (a *app) showQR(qrChan <-chan whatsmeow.QRChannelItem) {
 func (a *app) handleEvent(evt any) {
 	switch e := evt.(type) {
 	case *events.Connected:
-		a.status.set(a.hub, stateConnected, "")
+		if !a.isSyncing() {
+			a.status.set(a.hub, stateConnected, "")
+		}
 	case *events.Disconnected:
+		a.endSync() // si se corta a mitad, la página recarga lo que se alcanzó a recibir
 		a.status.set(a.hub, stateConnecting, "")
+	case *events.OfflineSyncPreview:
+		// Al conectar, WhatsApp avisa de cuántos mensajes se acumularon
+		// mientras wachat estaba cerrado, y luego los envía uno a uno.
+		if e.Messages > 0 {
+			a.startSync(e.Total)
+		}
+	case *events.OfflineSyncCompleted:
+		a.endSync()
 	case *events.LoggedOut:
 		a.status.set(a.hub, stateLoggedOut, "")
 	case *events.Message:
@@ -220,8 +244,56 @@ func (a *app) handleMessage(e *events.Message) {
 		return
 	}
 	if msg, ok := a.buildMsg(e, chat.String()); ok {
+		if a.isSyncing() {
+			// Mensajes acumulados: se guardan sin enviarlos a la página uno a
+			// uno. Al terminar la puesta al día, la página recarga de una vez.
+			if _, err := a.history.save(msg); err != nil {
+				fmt.Println("Error guardando mensaje:", err)
+			}
+			return
+		}
 		a.addMessage(msg)
 	}
+}
+
+// startSync empieza la puesta al día con lo que llegó mientras wachat estaba
+// cerrado. Durante ella los mensajes se guardan sin mostrarse uno a uno.
+func (a *app) startSync(pending int) {
+	a.syncMu.Lock()
+	defer a.syncMu.Unlock()
+	a.syncing = true
+	if a.syncTimer != nil {
+		a.syncTimer.Stop()
+	}
+	a.syncTimer = time.AfterFunc(syncTimeout, a.endSync)
+	a.status.setSyncing(a.hub, pending)
+}
+
+// endSync termina la puesta al día y avisa a la página para que recargue
+// la lista de chats y el chat abierto de una sola vez.
+func (a *app) endSync() {
+	a.syncMu.Lock()
+	defer a.syncMu.Unlock()
+	if !a.syncing {
+		return
+	}
+	a.syncing = false
+	if a.syncTimer != nil {
+		a.syncTimer.Stop()
+		a.syncTimer = nil
+	}
+	state := stateConnecting
+	if a.client.IsConnected() {
+		state = stateConnected
+	}
+	a.status.set(a.hub, state, "")
+	a.hub.publish("synced", struct{}{})
+}
+
+func (a *app) isSyncing() bool {
+	a.syncMu.Lock()
+	defer a.syncMu.Unlock()
+	return a.syncing
 }
 
 // buildMsg convierte un mensaje de WhatsApp y completa los nombres que

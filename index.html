@@ -411,6 +411,38 @@
     return chats.find(c => c.jid === current);
   }
 
+  // ---------- Memoria: multimedia solo cerca de la pantalla ----------
+
+  // Una foto ocupa memoria mientras está cargada en la página, se vea o no.
+  // Este vigilante carga la multimedia al acercarse a la pantalla y la suelta
+  // al alejarse. Los marcos conservan su tamaño, así que el chat no salta.
+  const nearScreen = new IntersectionObserver(entries => {
+    for (const { target: el, isIntersecting: near } of entries) {
+      if (el.tagName === 'IMG') {
+        if (near) el.src = el.dataset.src;
+        else el.removeAttribute('src');
+      } else if (el.dataset.gif) {
+        // GIF: en bucle solo mientras está cerca; al alejarse se suelta.
+        if (near) {
+          el.src = el.dataset.src;
+          el.play().catch(() => {});
+        } else {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        }
+      } else if (!near) {
+        el.pause(); // video normal: se pausa si lo dejas atrás reproduciéndose
+      }
+    }
+  }, { root: $('messages'), rootMargin: '1200px 0px' });
+
+  // Deja de vigilar la multimedia de un elemento que se retira de la página.
+  // Si no, el vigilante la mantendría en memoria.
+  function forgetMedia(el) {
+    el.querySelectorAll('img, video').forEach(media => nearScreen.unobserve(media));
+  }
+
   // ---------- Panel izquierdo ----------
 
   // Crea el círculo de un chat: la foto de perfil si la hay y, si no, la
@@ -567,6 +599,7 @@
     const msgs = await (await api('/messages?' + params)).json();
     if (current !== jid) return; // se abrió otro chat mientras cargaba
 
+    nearScreen.disconnect(); // se retiran todos los mensajes anteriores
     box.replaceChildren();
     shown.clear();
     lastDay = '';
@@ -731,22 +764,26 @@
     const src = mediaSrc(m);
     let media;
     if (m.kind === 'image') {
+      // En el chat, la vista previa reducida; en el visor, la foto original.
       media = document.createElement('img');
       media.alt = '';
-      media.loading = 'lazy'; // se descarga al entrar en pantalla
+      media.dataset.src = src + '&size=preview'; // la carga el vigilante nearScreen
       media.onclick = () => openViewer(src);
     } else {
       media = document.createElement('video');
       if (m.kind === 'gif') {
-        media.autoplay = media.loop = media.muted = true;
+        media.loop = media.muted = true;
         media.playsInline = true;
+        media.dataset.gif = '1';
+        media.dataset.src = src; // la carga y reproduce el vigilante nearScreen
       } else {
         media.controls = true;
         media.preload = 'none'; // se descarga al pulsar reproducir
         if (m.thumb) media.poster = 'data:image/jpeg;base64,' + m.thumb;
+        media.src = src;
       }
     }
-    media.src = src;
+    nearScreen.observe(media);
     frame.append(media);
     return { frame, width: size.w };
   }
@@ -783,8 +820,8 @@
       el.classList.add('sticker');
       const img = document.createElement('img');
       img.alt = 'Sticker';
-      img.loading = 'lazy';
-      img.src = mediaSrc(m);
+      img.dataset.src = mediaSrc(m); // la carga el vigilante nearScreen
+      nearScreen.observe(img);
       el.append(img);
     } else if (m.kind === 'audio') {
       const audio = document.createElement('audio');
@@ -817,6 +854,29 @@
     shown.set(m.id, el);
     box.append(el);
     if (stick) box.scrollTop = box.scrollHeight;
+  }
+
+  // Mantiene en pantalla como mucho "limit" mensajes: al llegar uno nuevo se
+  // retira el más antiguo. Sin esto, con la pestaña abierta varios días, la
+  // página no dejaría de crecer. Los retirados siguen guardados en disco.
+  function trimOld() {
+    if (shown.size <= limit) return;
+    for (const [id, el] of shown) {
+      if (shown.size <= limit) break;
+      forgetMedia(el);
+      const before = el.previousElementSibling;
+      el.remove();
+      shown.delete(id);
+      // Si el separador de fecha se queda sin mensajes debajo, también sobra.
+      if (before && before.classList.contains('day')) {
+        const after = before.nextElementSibling;
+        if (!after || after.classList.contains('day')) before.remove();
+      }
+    }
+    // Ahora seguro que hay mensajes más antiguos guardados en disco.
+    const older = $('older');
+    older.textContent = 'Cargar mensajes anteriores';
+    older.onclick = () => loadOlder();
   }
 
   // ---------- Visor de fotos ----------
@@ -941,7 +1001,11 @@
       if (!m.fromMe) chat.unread = (chat.unread || 0) + 1;
     }
     if (m.chat === current) {
+      // Solo se retiran mensajes antiguos si estás al final del chat: si
+      // estás leyendo más arriba, no se te quita lo que tienes delante.
+      const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
       addMessage(m);
+      if (atBottom || m.fromMe) trimOld();
       markRead(); // si lo estás viendo, se marca como leído al momento
     }
     renderChats();
@@ -986,14 +1050,30 @@
     loggedout: 'Sesión cerrada desde el móvil. Cierra wachat, borra session.db y ábrelo de nuevo.',
   };
 
-  function setStatus(state) {
-    $('conn').textContent = STATUS_TEXT[state] || state;
+  function setStatus(state, pending) {
+    $('conn').textContent = state === 'syncing'
+      ? 'Poniéndose al día' + (pending ? ' (' + pending + ' pendientes)' : '') + '…'
+      : STATUS_TEXT[state] || state;
     $('overlay').hidden = state !== 'qr';
     // Cada código nuevo cambia la dirección para que la imagen se recargue.
     if (state === 'qr') $('qr').src = '/qr.png?t=' + Date.now();
   }
 
-  events.addEventListener('status', e => setStatus(JSON.parse(e.data).state));
+  events.addEventListener('status', e => {
+    const s = JSON.parse(e.data);
+    setStatus(s.state, s.pending);
+  });
+
+  // Terminó la puesta al día con lo que llegó mientras wachat estaba cerrado:
+  // se recarga de una vez la lista y el chat abierto (sus últimos mensajes).
+  events.addEventListener('synced', async () => {
+    await loadChats();
+    if (!current) return;
+    limit = PAGE;
+    await loadMessages();
+    box.scrollTop = box.scrollHeight;
+    markRead();
+  });
 
   // Si se pierde el contacto con el programa (por ejemplo, porque se cerró).
   events.onerror = () => { $('conn').textContent = 'wachat no está en ejecución'; };
@@ -1007,7 +1087,8 @@
   });
 
   events.onopen = async () => {
-    setStatus((await (await api('/status')).json()).state);
+    const s = await (await api('/status')).json();
+    setStatus(s.state, s.pending);
     if (!settings) await loadSettings();
     await loadChats();
     if (current) openChat(current);
