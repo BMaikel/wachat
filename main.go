@@ -448,7 +448,14 @@ func (a *app) sendText(ctx context.Context, chat types.JID, text, replyTo string
 		FromMe: true,
 		sender: a.ownID().String(),
 	}
-	msg := &waE2E.Message{Conversation: proto.String(text)}
+
+	// Si el texto lleva un enlace, se prepara su tarjeta (título e imagen).
+	var body *waE2E.ExtendedTextMessage
+	card := buildLinkCard(ctx, text)
+	if card != nil {
+		body = card.message(ctx, a.client, text)
+		out.setLink(body)
+	}
 
 	if replyTo != "" {
 		quoted, ok := a.history.find(chat.String(), replyTo)
@@ -462,18 +469,23 @@ func (a *app) sendText(ctx context.Context, chat types.JID, text, replyTo string
 		// Una respuesta lleva el ID del mensaje citado, su autor y un resumen
 		// que el otro lado muestra en el recuadro de la cita.
 		summary := quoted.summary()
-		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: proto.String(text),
-			ContextInfo: &waE2E.ContextInfo{
-				StanzaID:      proto.String(quoted.ID),
-				Participant:   proto.String(author.String()),
-				QuotedMessage: &waE2E.Message{Conversation: proto.String(summary)},
-			},
-		}}
+		if body == nil {
+			body = &waE2E.ExtendedTextMessage{Text: proto.String(text)}
+		}
+		body.ContextInfo = &waE2E.ContextInfo{
+			StanzaID:      proto.String(quoted.ID),
+			Participant:   proto.String(author.String()),
+			QuotedMessage: &waE2E.Message{Conversation: proto.String(summary)},
+		}
 		out.QuoteText = summary
 		out.QuoteAuthor = a.displayName(author.String())
 	}
 
+	// Texto sin más: el formato simple. Con tarjeta o cita: el extendido.
+	msg := &waE2E.Message{Conversation: proto.String(text)}
+	if body != nil {
+		msg = &waE2E.Message{ExtendedTextMessage: body}
+	}
 	resp, err := a.client.SendMessage(ctx, chat, msg)
 	if err != nil {
 		return fmt.Errorf("enviar mensaje: %w", err)

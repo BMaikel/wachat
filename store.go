@@ -15,7 +15,7 @@ const (
 	// Contiene tus conversaciones: nunca lo compartas ni lo subas.
 	historyDSN = "file:history.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	// Columnas de un mensaje, en el orden que usan save y scanMsg.
-	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender, unread, width, height"
+	msgColumns = "chat, id, ts, author, text, from_me, kind, file_name, thumb, mime, media, quote_author, quote_text, sender, unread, width, height, link_url, link_title, link_desc"
 )
 
 // history es el almacén de chats y mensajes en disco.
@@ -99,6 +99,9 @@ func upgradeSchema(db *sql.DB) error {
 		{"messages", "unread", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "width", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "height", "INTEGER NOT NULL DEFAULT 0"},
+		{"messages", "link_url", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "link_title", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "link_desc", "TEXT NOT NULL DEFAULT ''"},
 		// Chats quitados: se recuerda cuándo, para saber qué historial falta.
 		{"chats", "removed", "INTEGER NOT NULL DEFAULT 0"},  // fecha en que se quitó (0 = en la lista)
 		{"chats", "gap_from", "INTEGER NOT NULL DEFAULT 0"}, // puede faltar historial desde esta fecha
@@ -205,14 +208,15 @@ func (h *history) firstAfter(chat string, ts int64) (chatMsg, bool) {
 
 // save guarda un mensaje. Devuelve false si ya estaba guardado.
 func (h *history) save(m chatMsg) (bool, error) {
-	media, err := encodeMedia(m.media)
+	media, err := encodeMedia(m)
 	if err != nil {
 		return false, err
 	}
 	res, err := h.db.Exec(
-		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT OR IGNORE INTO messages (`+msgColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Chat, m.ID, m.TS, m.Author, m.Text, m.FromMe, m.Kind, m.FileName, m.Thumb, m.mime, media,
 		m.QuoteAuthor, m.QuoteText, m.sender, m.unread, m.Width, m.Height,
+		m.LinkURL, m.LinkTitle, m.LinkDesc,
 	)
 	if err != nil {
 		return false, err
@@ -356,17 +360,28 @@ func scanMsg(row interface{ Scan(...any) error }) (chatMsg, error) {
 	var m chatMsg
 	var media []byte
 	err := row.Scan(&m.Chat, &m.ID, &m.TS, &m.Author, &m.Text, &m.FromMe,
-		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender, &m.unread, &m.Width, &m.Height)
+		&m.Kind, &m.FileName, &m.Thumb, &m.mime, &media, &m.QuoteAuthor, &m.QuoteText, &m.sender, &m.unread, &m.Width, &m.Height,
+		&m.LinkURL, &m.LinkTitle, &m.LinkDesc)
 	if err != nil {
 		return chatMsg{}, err
+	}
+	if m.Kind == "link" {
+		m.link = &waE2E.ExtendedTextMessage{}
+		if err := proto.Unmarshal(media, m.link); err != nil {
+			m.link = nil
+		}
+		return m, nil
 	}
 	m.media = decodeMedia(m.Kind, media)
 	return m, nil
 }
 
 // encodeMedia serializa la referencia de descarga para guardarla.
-func encodeMedia(media whatsmeow.DownloadableMessage) ([]byte, error) {
-	msg, ok := media.(proto.Message)
+func encodeMedia(m chatMsg) ([]byte, error) {
+	if m.link != nil {
+		return proto.Marshal(m.link)
+	}
+	msg, ok := m.media.(proto.Message)
 	if !ok {
 		return nil, nil // mensaje sin multimedia
 	}

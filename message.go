@@ -18,11 +18,15 @@ type chatMsg struct {
 	Author   string `json:"author,omitempty"` // solo se rellena en grupos
 	Text     string `json:"text"`             // texto o pie de foto
 	FromMe   bool   `json:"fromMe"`
-	Kind     string `json:"kind,omitempty"`     // image, video, gif, audio, sticker, document
+	Kind     string `json:"kind,omitempty"`     // image, video, gif, audio, sticker, document, link
 	FileName string `json:"fileName,omitempty"` // solo documentos
 	Thumb    string `json:"thumb,omitempty"`    // miniatura JPEG en base64 (fotos y videos)
 	Width    int    `json:"w,omitempty"`        // ancho en píxeles (fotos y videos)
 	Height   int    `json:"h,omitempty"`        // alto en píxeles (fotos y videos)
+
+	LinkURL   string `json:"linkUrl,omitempty"`   // tarjeta de enlace: a dónde lleva
+	LinkTitle string `json:"linkTitle,omitempty"` // tarjeta de enlace: título de la web
+	LinkDesc  string `json:"linkDesc,omitempty"`  // tarjeta de enlace: descripción
 
 	QuoteAuthor string   `json:"quoteAuthor,omitempty"` // autor del mensaje citado
 	QuoteText   string   `json:"quoteText,omitempty"`   // resumen del mensaje citado
@@ -30,6 +34,7 @@ type chatMsg struct {
 
 	mime      string                        // tipo declarado por quien envía
 	media     whatsmeow.DownloadableMessage // referencia para descargar bajo demanda
+	link      *waE2E.ExtendedTextMessage    // referencia de la imagen de un enlace
 	quoteFrom string                        // identificador de quien escribió el mensaje citado
 	sender    string                        // identificador de quien escribió este mensaje
 	unread    bool                          // recibido y aún no marcado como leído
@@ -71,6 +76,7 @@ func (c *chatMsg) setContent(m *waE2E.Message, lottie bool) bool {
 
 	case m.GetExtendedTextMessage() != nil: // texto con formato, links o citas
 		c.Text = m.GetExtendedTextMessage().GetText()
+		c.setLink(m.GetExtendedTextMessage())
 
 	case m.GetImageMessage() != nil:
 		img := m.GetImageMessage()

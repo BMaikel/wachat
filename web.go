@@ -394,7 +394,7 @@ func (a *app) serveGapDismiss(w http.ResponseWriter, r *http.Request) {
 // Con "size=preview", las fotos se entregan reducidas al tamaño del chat.
 func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
 	msg, ok := a.history.find(r.URL.Query().Get("chat"), r.PathValue("id"))
-	if !ok || msg.media == nil || !safeName(msg.ID) {
+	if !ok || (msg.media == nil && msg.link == nil) || !safeName(msg.ID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -405,13 +405,17 @@ func (a *app) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if msg.Kind == "image" && r.URL.Query().Get("size") == "preview" {
+	if (msg.Kind == "image" || msg.Kind == "link") && r.URL.Query().Get("size") == "preview" {
 		if preview := a.previewPath(path); preview != "" {
 			path = preview
 		}
 	}
 
-	w.Header().Set("Content-Type", safeMime(msg))
+	if msg.Kind == "link" {
+		w.Header().Set("Content-Type", "image/jpeg")
+	} else {
+		w.Header().Set("Content-Type", safeMime(msg))
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff") // que el navegador no adivine el tipo
 	// El archivo de un mensaje no cambia nunca: el navegador puede guardarlo
 	// y volver a mostrarlo sin pedirlo otra vez.
@@ -446,7 +450,15 @@ func (a *app) ensureDownloaded(msg chatMsg, path string) error {
 
 	// Sin el contexto de la petición: el navegador cancela y repite peticiones
 	// de video, y no queremos abortar la descarga por eso.
-	err = a.client.DownloadToFile(context.Background(), msg.media, tmp)
+	if msg.link != nil {
+		// Imagen de un enlace: es pequeña y la librería la entrega en memoria.
+		var data []byte
+		if data, err = a.client.DownloadThumbnail(context.Background(), msg.link); err == nil {
+			_, err = tmp.Write(data)
+		}
+	} else {
+		err = a.client.DownloadToFile(context.Background(), msg.media, tmp)
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
